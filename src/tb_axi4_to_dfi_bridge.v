@@ -53,50 +53,6 @@ module tb;
     reg dfi_rst_n;
 
     initial axi_aclk = 1'b0;
-    // ------------------------------------------------------------------
-    // DFI write-data scoreboard (order-independent multiset). Every accepted AXI W beat
-    // records {WDATA, ~WSTRB}; every DFI write beat (dfi_wrdata_en) must consume a matching
-    // pending entry, else FAIL. Beats of illegal (SLVERR-drained) writes never reach DFI and
-    // simply stay pending. Sampled at the clock edge (pre-update values) in both domains.
-    // ------------------------------------------------------------------
-    localparam integer WSB_N = 4096;
-    reg [DFI_DATA_WIDTH-1:0] wsb_data [0:WSB_N-1];
-    reg [DFI_MASK_WIDTH-1:0] wsb_mask [0:WSB_N-1];
-    reg                      wsb_used [0:WSB_N-1];
-    reg                      wsb_drop [0:WSB_N-1];   // beat of a deliberately illegal write
-    reg                      wsb_illegal = 1'b0;      // set by the TB around illegal-write W beats
-    integer wsb_cnt = 0, wsb_axi_beats = 0, wsb_dfi_beats = 0, wsb_bad = 0, wsb_lost = 0, wsb_k;
-    reg     wsb_hit;
-    always @(posedge axi_aclk) begin
-        if (s_axi_wvalid && s_axi_wready) begin
-            if (wsb_cnt < WSB_N) begin
-                wsb_data[wsb_cnt] = s_axi_wdata;
-                wsb_mask[wsb_cnt] = ~s_axi_wstrb;
-                wsb_used[wsb_cnt] = 1'b0;
-                wsb_drop[wsb_cnt] = wsb_illegal;
-                wsb_cnt = wsb_cnt + 1;
-            end
-            wsb_axi_beats = wsb_axi_beats + 1;
-        end
-    end
-    always @(posedge dfi_clk) begin
-        if (dfi_wrdata_en === 1'b1) begin
-            wsb_hit = 1'b0;
-            for (wsb_k = 0; wsb_k < wsb_cnt && !wsb_hit; wsb_k = wsb_k + 1)
-                if (!wsb_used[wsb_k] && !wsb_drop[wsb_k] && wsb_data[wsb_k] === dfi_wrdata && wsb_mask[wsb_k] === dfi_wrdata_mask) begin
-                    wsb_used[wsb_k] = 1'b1;
-                    wsb_hit = 1'b1;
-                end
-            wsb_dfi_beats = wsb_dfi_beats + 1;
-            if (!wsb_hit) begin
-                wsb_bad = wsb_bad + 1;
-                if (wsb_bad <= 5)
-                    $display("FAIL: DFI write beat data %h mask %h matches no pending AXI W beat (t=%0t)",
-                             dfi_wrdata, dfi_wrdata_mask, $time);
-            end
-        end
-    end
-
     // DUT inputs are driven with non-blocking assignments (race-free vs the DUT's flops even
     // when the clock reaches them through buffers, e.g. a CTS tree in post-route GLS: with
     // blocking drives at the clock edge the flops sampled the NEW value and the TB hung).
@@ -257,6 +213,51 @@ module tb;
         .dfi_rddata_valid   (dfi_rddata_valid),
         .dfi_rddata_en      (dfi_rddata_en)
     );
+
+    // ------------------------------------------------------------------
+    // DFI write-data scoreboard (order-independent multiset). Every accepted AXI W beat
+    // records {WDATA, ~WSTRB}; every DFI write beat (dfi_wrdata_en) must consume a matching
+    // pending entry, else FAIL. Beats of illegal (SLVERR-drained) writes never reach DFI and
+    // simply stay pending. Sampled at the clock edge (pre-update values) in both domains.
+    // ------------------------------------------------------------------
+    localparam integer WSB_N = 4096;
+    reg [DFI_DATA_WIDTH-1:0] wsb_data [0:WSB_N-1];
+    reg [DFI_MASK_WIDTH-1:0] wsb_mask [0:WSB_N-1];
+    reg                      wsb_used [0:WSB_N-1];
+    reg                      wsb_drop [0:WSB_N-1];   // beat of a deliberately illegal write
+    reg                      wsb_illegal = 1'b0;      // set by the TB around illegal-write W beats
+    integer wsb_cnt = 0, wsb_axi_beats = 0, wsb_dfi_beats = 0, wsb_bad = 0, wsb_lost = 0, wsb_k;
+    reg     wsb_hit;
+    always @(posedge axi_aclk) begin
+        if (s_axi_wvalid && s_axi_wready) begin
+            if (wsb_cnt < WSB_N) begin
+                wsb_data[wsb_cnt] = s_axi_wdata;
+                wsb_mask[wsb_cnt] = ~s_axi_wstrb;
+                wsb_used[wsb_cnt] = 1'b0;
+                wsb_drop[wsb_cnt] = wsb_illegal;
+                wsb_cnt = wsb_cnt + 1;
+            end
+            wsb_axi_beats = wsb_axi_beats + 1;
+        end
+    end
+    always @(posedge dfi_clk) begin
+        if (dfi_wrdata_en === 1'b1) begin
+            wsb_hit = 1'b0;
+            for (wsb_k = 0; wsb_k < wsb_cnt && !wsb_hit; wsb_k = wsb_k + 1)
+                if (!wsb_used[wsb_k] && !wsb_drop[wsb_k] && wsb_data[wsb_k] === dfi_wrdata && wsb_mask[wsb_k] === dfi_wrdata_mask) begin
+                    wsb_used[wsb_k] = 1'b1;
+                    wsb_hit = 1'b1;
+                end
+            wsb_dfi_beats = wsb_dfi_beats + 1;
+            if (!wsb_hit) begin
+                wsb_bad = wsb_bad + 1;
+                if (wsb_bad <= 5)
+                    $display("FAIL: DFI write beat data %h mask %h matches no pending AXI W beat (t=%0t)",
+                             dfi_wrdata, dfi_wrdata_mask, $time);
+            end
+        end
+    end
+
 
     //-------------------------------------------------------------------------
     // DFI SDRAM-style command counters (dfi_clk): PRE / ACT / READ CAS / WRITE CAS
