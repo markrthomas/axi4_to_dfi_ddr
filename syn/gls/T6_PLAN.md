@@ -9,7 +9,7 @@ functionally correct and characterise its **PPA**. Adopted from the shared sign-
 | Step | Command | Artifact | Proves |
 |------|---------|----------|--------|
 | **Zero-delay GLS** | `make gls` (`syn/gls/gls.sh`) | `syn/gls/reports/axi4_to_dfi_bridge.gls.rpt` | The synthesized generic-gate netlist **simulates correctly**: the directed self-checking `src/tb_axi4_to_dfi_bridge.v` (FIFO + SLVERR ordering + timeout + stress + MC checks) passes when driven against the netlist (Yosys `simcells`/`simlib` models), not the RTL. Catches synth/sim mismatch + X-prop across the AXI↔DFI clock domains. |
-| **PPA proxy** | `make ppa` (`syn/ppa/ppa.sh`) | `syn/ppa/reports/axi4_to_dfi_bridge.ppa.rpt` | Technology-independent baseline: generic cells ≈ 13090, flip-flops ≈ 2924, logic depth (`ltp`) ≈ 402. Tracked across revisions. |
+| **PPA proxy** | `make ppa` (`syn/ppa/ppa.sh`) | `syn/ppa/reports/axi4_to_dfi_bridge.ppa.rpt` | Technology-independent baseline: generic cells ≈ 13056, flip-flops ≈ 2924, combinational logic depth (`ltp -noff`) ≈ 44 (CI 2026-11-28). Tracked across revisions. |
 
 GLS mechanics: the TB instantiates the DUT with `.DFI_INIT_START_CYCLES(4)` — a
 **behavioural** override (RTL default 0). `gls.sh` auto-extracts the TB's integer param
