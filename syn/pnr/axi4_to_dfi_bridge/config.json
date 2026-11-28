@@ -11,12 +11,18 @@
     "dir::../../../src/axi4_to_dfi_bridge.v"
   ],
   "//params": "Built at the directed TB's override (tb_axi4_to_dfi_bridge: DFI_INIT_START_CYCLES=4) so post-route GLS tests the routed hardware; at the RTL default 0 the init-start counter is pruned. gls.sh FAILs a TB/netlist parameter mismatch.",
-  "SYNTH_PARAMETERS": ["DFI_INIT_START_CYCLES=4"],
+  "SYNTH_PARAMETERS": [
+    "DFI_INIT_START_CYCLES=4"
+  ],
   "CLOCK_PORT": "axi_aclk",
   "CLOCK_PERIOD": 2.5,
   "PNR_SDC_FILE": "dir::../../constraints/axi_dfi.sdc",
   "SIGNOFF_SDC_FILE": "dir::../../constraints/axi_dfi.sdc",
   "FP_CORE_UTIL": 40,
   "//setup": "[\"\"] = LibreLane's setup checker matches no corner ([] would fall back to the PDK default tt); summarize.py reports setup (PNR_SETUP_GATE=1 makes it fail). LibreLane's hold checker stays on (all corners).",
-  "SETUP_VIOLATION_CORNERS": [""]
+  "SETUP_VIOLATION_CORNERS": [
+    ""
+  ],
+  "//elec": "First runs left max-slew/max-cap violations at the ss corners (pre-route design repair works on estimated parasitics). RUN_POST_GRT_DESIGN_REPAIR repairs again on routed parasitics (experimental in LibreLane: the job timeout bounds a hang). The slew/cap checkers are unchanged.",
+  "RUN_POST_GRT_DESIGN_REPAIR": true
 }
