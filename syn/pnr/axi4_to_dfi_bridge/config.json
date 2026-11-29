@@ -1,0 +1,40 @@
+{
+  "//": "LibreLane config for axi4_to_dfi_bridge on sky130A / sky130_fd_sc_hd (kit templates/signoff/pnr/). Two async clocks: CLOCK_PORT is the AXI clock; the SDC declares both (axi_aclk 2.5 ns, dfi_clk 1.25 ns placeholders) and cuts the crossing.",
+  "PDK": "sky130A",
+  "STD_CELL_LIBRARY": "sky130_fd_sc_hd",
+  "DESIGN_NAME": "axi4_to_dfi_bridge",
+  "VERILOG_FILES": [
+    "dir::../../../src/cdc_fifo_lib.v",
+    "dir::../../../src/mc_dfi_scheduler.v",
+    "dir::../../../src/axi4_bridge_frontend.v",
+    "dir::../../../src/dfi_adapter.v",
+    "dir::../../../src/axi4_to_dfi_bridge.v"
+  ],
+  "//params": "Built at the directed TB's override (tb_axi4_to_dfi_bridge: DFI_INIT_START_CYCLES=4) so post-route GLS tests the routed hardware; at the RTL default 0 the init-start counter is pruned. gls.sh FAILs a TB/netlist parameter mismatch.",
+  "SYNTH_PARAMETERS": [
+    "DFI_INIT_START_CYCLES=4"
+  ],
+  "CLOCK_PORT": "axi_aclk",
+  "CLOCK_PERIOD": 2.5,
+  "PNR_SDC_FILE": "dir::../../constraints/axi_dfi.sdc",
+  "SIGNOFF_SDC_FILE": "dir::../../constraints/axi_dfi.sdc",
+  "FP_CORE_UTIL": 40,
+  "//setup": "[\"\"] = LibreLane's setup checker matches no corner ([] would fall back to the PDK default tt); summarize.py reports setup (PNR_SETUP_GATE=1 makes it fail). LibreLane's hold checker stays on (all corners).",
+  "SETUP_VIOLATION_CORNERS": [
+    ""
+  ],
+  "//elec": "First runs left max-slew/max-cap violations at the ss corners (pre-route design repair works on estimated parasitics). RUN_POST_GRT_DESIGN_REPAIR repairs again on routed parasitics (experimental in LibreLane: the job timeout bounds a hang). The slew/cap checkers are unchanged.",
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "//elec2": "Post-GRT design repair at the default margins (20 % pre-route / 10 % post-GRT) did not help (max-slew 695 -> 722): it sees global-route parasitics, signoff STA sees detailed-route RCX. Margins raised to 40 % (on tilelink/cxl this took slew/cap from 22/1, 367/7, 75/3, 500/14 to 0/0, 11/1, 0/0, 33/1 at unchanged Fmax).",
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 40,
+  "DESIGN_REPAIR_MAX_CAP_PCT": 40,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 40,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 40,
+  "//hold": "With post-GRT design repair on, max_ss hold went from +0.136 to -0.031 ns (the extra post-route buffering eroded it; same pattern as cxl). Hold recipe from cxl: hold repair may worsen setup (setup misses come from the placeholder clocks), hold repair is re-run on post-GRT parasitics, and the post-GRT hold target is 0.15 ns. The hold checker stays on all corners.",
+  "PL_RESIZER_ALLOW_SETUP_VIOS": true,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "GRT_RESIZER_ALLOW_SETUP_VIOS": true,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.3,
+  "//hold2": "With the 0.15 ns post-GRT target, repair found no hold endpoints below 0.15 on global-route estimates (nominal RC; min/max RC corners are skipped before extraction), yet after detailed routing + RCX max_ss hold was -0.029 ns (nom_ss +0.020): about 0.18 ns of erosion on this 70k-cell block. Targets raised: post-GRT 0.30 ns, post-CTS 0.20 ns.",
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.2
+}
