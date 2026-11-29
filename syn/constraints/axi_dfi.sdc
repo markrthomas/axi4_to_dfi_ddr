@@ -20,13 +20,19 @@ set_clock_groups -asynchronous -group {axi_aclk} -group {dfi_clk}
 set_false_path -from [get_ports axi_aresetn]
 set_false_path -from [get_ports dfi_rst_n]
 
-# I/O budgets (40% in / 40% out), each relative to its own domain clock.
-# PrimeTime has remove_from_collection; OpenSTA (LibreLane/OpenROAD) has delete_from_list.
-if {[llength [info commands remove_from_collection]]} {
-  set all_in [remove_from_collection [all_inputs] [get_ports {axi_aclk axi_aresetn dfi_clk dfi_rst_n}]]
-} else {
-  set all_in [delete_from_list [all_inputs] [get_ports {axi_aclk axi_aresetn dfi_clk dfi_rst_n}]]
+# I/O budgets, per true launch/capture domain (from the RTL: s_axi_* through the frontend's axi_aclk side, dfi_* through dfi_adapter on dfi_clk). With asynchronous clock groups, a
+# port budgeted on the other domain's clock is effectively unconstrained, so this split matters.
+# all_except: PrimeTime has remove_from_collection, OpenSTA (LibreLane/OpenROAD) has
+# delete_from_list.
+proc all_except {coll excl} {
+  if {[llength [info commands remove_from_collection]]} { return [remove_from_collection $coll $excl] }
+  return [delete_from_list $coll $excl]
 }
-set_input_delay  -clock axi_aclk [expr {0.40*$AXI_PERIOD}] $all_in
-set_output_delay -clock axi_aclk [expr {0.40*$AXI_PERIOD}] [all_outputs]
-# (Split outputs per true launch domain at integration; single group shown here.)
+set dfi_clk_in  [get_ports {dfi_ctrlupd_ack dfi_phyupd_ack dfi_lp_ctrl_ack dfi_init_complete dfi_rddata dfi_rddata_valid}]
+set dfi_clk_out [get_ports {dfi_ctrlupd_req dfi_phyupd_req dfi_lp_ctrl_req dfi_init_start dfi_address dfi_bank dfi_ras_n dfi_cas_n dfi_we_n dfi_cs_n dfi_odt dfi_cke dfi_act_n dfi_wrdata dfi_wrdata_mask dfi_wrdata_en dfi_rddata_en}]
+set axi_aclk_in  [all_except [all_except [all_inputs] [get_ports {axi_aclk axi_aresetn dfi_clk dfi_rst_n}]] $dfi_clk_in]
+set axi_aclk_out [all_except [all_outputs] $dfi_clk_out]
+set_input_delay  -clock axi_aclk [expr {0.40*$AXI_PERIOD}] $axi_aclk_in
+set_output_delay -clock axi_aclk [expr {0.40*$AXI_PERIOD}] $axi_aclk_out
+set_input_delay  -clock dfi_clk [expr {0.40*$DFI_PERIOD}] $dfi_clk_in
+set_output_delay -clock dfi_clk [expr {0.40*$DFI_PERIOD}] $dfi_clk_out
