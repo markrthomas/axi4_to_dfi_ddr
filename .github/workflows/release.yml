@@ -97,6 +97,7 @@ jobs:
           action: YosysHQ/setup-oss-cad-suite@v3
           with: |
             github-token: ${{ github.token }}
+            version: '2026-11-29'
           attempt_limit: 3
           attempt_delay: 15000
 
