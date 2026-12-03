@@ -233,3 +233,6 @@ gls-sky130:
 	@for t in $(or $(TOP),$(PNR_TOPS)); do bash $(CURDIR)/syn/pnr/gls_sky130.sh $$t || exit 1; done
 
 include swarm.mk
+
+# shared DV metrics targets: metrics dashboard rr-metrics railway-import (markrthomas/dv-swarm-kit)
+include metrics/metrics.mk

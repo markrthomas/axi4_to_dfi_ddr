@@ -1,0 +1,76 @@
+<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>axi4_to_dfi_ddr DV metrics</title><style>
+:root { --bg:#ffffff; --fg:#1d2127; --muted:#5b6470; --line:#dfe3e8; --card:#f6f8fa;
+        --ok:#1a7f37; --bad:#cf222e; --na:#6e7781; --meas:#0969da; --est:#9a6700; }
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8d96a0; --line:#30363d; --card:#161b22;
+          --ok:#3fb950; --bad:#f85149; --na:#8d96a0; --meas:#58a6ff; --est:#d29922; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--fg);
+       font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
+h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:16px; margin:28px 0 8px; }
+.meta { color:var(--muted); margin-bottom:8px; }
+.wrap { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; background:var(--card); border:1px solid var(--line); }
+th,td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+td.detail { color:var(--muted); font-size:12px; }
+.badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; border:1px solid currentColor; white-space:nowrap; }
+.k-measured { color:var(--meas); } .k-estimated { color:var(--est); } .k-not_attributable { color:var(--na); }
+.s-PASS { color:var(--ok); font-weight:600; } .s-FAIL { color:var(--bad); font-weight:600; }
+.s-NOT_RUN, .s-SKIP { color:var(--na); }
+.note { color:var(--muted); font-size:12px; margin-top:6px; }
+.tiles { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 4px; }
+.tile { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; min-width:120px; }
+.tile .v { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; } .tile .l { color:var(--muted); font-size:12px; }
+svg.trend { width:100%; height:120px; background:var(--card); border:1px solid var(--line); }
+svg.trend .ok { fill:var(--ok); } svg.trend .bad { fill:var(--bad); } svg.trend .na { fill:var(--na); opacity:.45; }
+svg.trend .cov { stroke:var(--meas); fill:none; stroke-width:2; } svg.trend text { fill:var(--muted); font-size:10px; }
+code { font-size:12px; }
+</style></head><body><main><h1>axi4_to_dfi_ddr &mdash; DV metrics</h1>
+<div class='meta'>Latest run 1 &middot; 2026-12-03T23:31:18Z &middot; <code>f8475b2</code> on swarm/2026-12-03-kit-metrics (uncommitted changes) &middot; host vm &middot; baseline: source counts only - no flows run (collected without EDA tools; run make metrics for a real run)</div>
+<div class='meta'>Tools: iverilog <code>not found</code> &middot; verilator <code>not found</code> &middot; yosys <code>not found</code> &middot; sby <code>not found</code> &middot; python <code>Python 3.13.18</code> &middot; cocotb <code>not found</code></div>
+<p class='note'><span class='badge k-measured'>measured</span> read from an artifact of this run &nbsp; <span class='badge k-estimated'>estimated</span> computed from design parameters or a pre-synthesis elaboration &nbsp; <span class='badge k-not_attributable'>not attributable</span> no data source; the gap is recorded instead of a number.</p>
+<div class='tiles'><div class='tile'><div class='v'><span class='s-PASS'>0</span></div><div class='l'>PASS rows</div></div><div class='tile'><div class='v'><span class='s-FAIL'>0</span></div><div class='l'>FAIL rows</div></div><div class='tile'><div class='v'>5</div><div class='l'>Not run</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flows PASS</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flow wall time</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Headline coverage</div></div></div>
+<h2>Trend</h2>
+<p class='note'>The trend appears after the second run.</p>
+<h2>Flows (wall clock)</h2>
+<p class='note'>No rows for this run.</p>
+<h2>Tests</h2>
+<p class='note'>No rows for this run.</p>
+<h2>Coverage</h2>
+<p class='note'>No rows for this run.</p>
+<h2>Formal (SymbiYosys)</h2>
+<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
+<tr><td><code>async_fifo.bmc</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_bmc/status<br>no status file (formal not run)</td></tr>
+<tr><td><code>async_fifo.cover</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_cover/status<br>no status file (formal not run)</td></tr>
+<tr><td><code>async_fifo_dual_clock</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_dual_clock/status<br>no status file (formal not run)</td></tr>
+</table></div>
+<h2>Design &amp; verification collateral (static counts)</h2>
+<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
+<tr><td><code>rtl_files</code></td><td class='num'>12 files</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>.v</td></tr>
+<tr><td><code>rtl_lines</code></td><td class='num'>4,224 lines</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>non-blank, non-comment source lines</td></tr>
+<tr><td><code>rtl_modules</code></td><td class='num'>19 modules</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>`module` (HDL) / `class` (Scala) declarations</td></tr>
+<tr><td><code>sva_assert</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>sva_assume</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>sva_cover</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>immediate_assert</code></td><td class='num'>15 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>immediate_assume</code></td><td class='num'>24 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>immediate_cover</code></td><td class='num'>4 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr><td><code>covergroups</code></td><td class='num'>2 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+</table></div>
+<h2>Resource (pre-synthesis estimate)</h2>
+<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
+<tr><td><code>flop_bits</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>yosys not on PATH</td></tr>
+</table></div>
+<h2>Agent swarm (agent x model)</h2>
+<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
+<tr><td><code>agent_x_model</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no swarm run recorded (docker/last-run-metrics.json absent)</td></tr>
+</table></div>
+<h2>Railway runs (batch job)</h2>
+<p class='note'>No Railway runs imported yet: the batch job publishes to the <code>metrics-data</code> branch; import with <code>make railway-import</code>.</p>
+<h2>Run history</h2>
+<div class='wrap'><table><tr><th>Run</th><th>UTC</th><th>Host</th><th>Commit</th><th>PASS</th><th>FAIL</th><th>Not run</th><th>Coverage %</th><th>Note</th></tr>
+<tr><td>1</td><td>2026-12-03T23:31:18Z</td><td>vm</td><td><code>f8475b2</code> swarm/2026-12-03-kit-metrics (dirty)</td><td class='num s-PASS'>0</td><td class='num s-FAIL'>0</td><td class='num'>5</td><td class='num'>&mdash;</td><td class='detail'>baseline: source counts only - no flows run (collected without EDA tools; run make metrics for a real run)</td></tr>
+</table></div></main></body></html>

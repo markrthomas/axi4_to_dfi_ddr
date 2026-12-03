@@ -35,7 +35,7 @@ batch:
 	docker/entrypoint.sh ci
 
 swarm-profile:
-	@bash -c '. docker/profile.sh; for k in PROJECT GH_REPO DV_ENVS GATE_TARGET CI_TARGET CROSSCHECK_TARGET INFRA_TARGETS HEAVY_TARGETS RTL_DIR MUTATION_FILE RR_DIR RR_STATUS METRICS; do printf "%-18s %s\n" "$$k" "$${!k}"; done'
+	@bash -c '. docker/profile.sh; for k in PROJECT GH_REPO DV_ENVS GATE_TARGET CI_TARGET CROSSCHECK_TARGET INFRA_TARGETS HEAVY_TARGETS RTL_DIR MUTATION_FILE RR_DIR RR_STATUS METRICS METRICS_FLOWS METRICS_IMPL; do printf "%-18s %s\n" "$$k" "$${!k}"; done'
 
 # drift check: kit version + the files the kit owns are present; profile names targets that exist
 swarm-kit-check:
@@ -47,5 +47,7 @@ swarm-kit-check:
 	    [[ "$$have" == *" $$t "* ]] || { echo "swarm-kit-check: profile names target \"$$t\" but the Makefile has no such target"; rc=1; }; done; \
 	  if [ "$$RR_STATUS" = present ]; then for t in rr-build rr rr-triage rr-replay; do \
 	    [[ "$$have" == *" $$t "* ]] || { echo "swarm-kit-check: RR_STATUS=present but no $$t target"; rc=1; }; done; fi; \
+	  if [ "$${METRICS_IMPL:-kit}" = kit ]; then for f in metrics/collect.py metrics/dashboard.py metrics/metrics.json; do \
+	    [ -f "$$f" ] || { echo "swarm-kit-check: METRICS_IMPL=kit but $$f missing (re-run sync.sh)"; rc=1; }; done; fi; \
 	  for f in Dockerfile .claude/agents/swarm-manager.md tools/swarm/board.py; do [ -f "$$f" ] || { echo "swarm-kit-check: $$f missing"; rc=1; }; done; \
 	  [ $$rc = 0 ] && echo "swarm-kit-check: OK"; exit $$rc'
