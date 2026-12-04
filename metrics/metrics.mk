@@ -1,6 +1,6 @@
 # metrics/metrics.mk — shared DV metrics targets, included by the root Makefile (`include metrics/metrics.mk`).
 # [swarm-kit: shared file, do not fork per repo; repo specifics live in metrics/metrics.json (+ collect_local.py)]
-# Defines: metrics dashboard rr-metrics railway-import.  The repo's own Makefile must NOT define these names.
+# Defines: metrics dashboard rr-metrics railway-import.  (kit v0.5.0: collector / dashboard v2)  The repo's own Makefile must NOT define these names.
 #
 # Metrics are NOT on the gate: never add these to regress / check / ci prerequisites (a `make dashboard` render
 # check in CI is fine - it reads the committed metrics.db and runs nothing).
@@ -8,6 +8,8 @@
 # flows `make metrics` runs + times: METRICS_FLOWS from .claude/swarm.env, else CI_TARGET (comma or space list)
 METRICS_FLOWS ?= $(shell bash -c '. docker/profile.sh >/dev/null 2>&1; echo "$${METRICS_FLOWS:-$${CI_TARGET:-ci}}"')
 METRICS_NOTE ?=
+# extra collect.py flags, e.g. --no-synth (skip the yosys/verilator passes), --once-per-sha, --run-key KEY
+METRICS_ARGS ?=
 METRICS_RR_DIR ?= $(shell bash -c '. docker/profile.sh >/dev/null 2>&1; echo "$${RR_DIR:-dv/random}"')
 
 .PHONY: metrics dashboard rr-metrics railway-import
@@ -15,7 +17,7 @@ METRICS_RR_DIR ?= $(shell bash -c '. docker/profile.sh >/dev/null 2>&1; echo "$$
 # run + time the flows, then collect real artifacts into metrics/metrics.db (each value measured / estimated /
 # not_attributable); exit 1 if any row is FAIL.  `make metrics METRICS_FLOWS=regress,formal` for a subset.
 metrics:
-	python3 metrics/collect.py --run "$(METRICS_FLOWS)" --note "$(METRICS_NOTE)"
+	python3 metrics/collect.py --run "$(METRICS_FLOWS)" --note "$(METRICS_NOTE)" $(METRICS_ARGS)
 
 # render metrics/metrics.db -> metrics/dashboard.html (static page, no external assets)
 dashboard:

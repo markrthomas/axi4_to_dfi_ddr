@@ -1,35 +1,39 @@
 #!/usr/bin/env python3
-"""Collect one run's DV metrics into metrics/metrics.db (schema.sql).
-[swarm-kit: shared file, do not fork per repo; repo specifics live in metrics/metrics.json + metrics/collect_local.py]
+"""Collect one run's DV metrics into metrics/metrics.db (schema.sql, v2).
+[swarm-kit: shared file, do not fork per repo; repo specifics live in metrics/metrics.json, metrics/coefficients.json
+ and metrics/collect_local.py]
 
   collect.py [--run FLOW,...] [--note TEXT] [--db PATH]   one run: time the flows, then parse artifacts
+             [--run-key KEY] [--once-per-sha] [--trigger T] [--no-synth] [--quiet]
   collect.py --rr-run DIR                 (re)write the 'rr' rows of the latest local run from a random-regression run
   collect.py --power-into-latest          (re)write the 'power' rows of the latest run (repo hook `power` only)
   collect.py --import-dir DIR             merge Railway runs (DIR/runs/*/metrics.db from the metrics-data branch)
   collect.py --init                       write a starter metrics/metrics.json from .claude/swarm.env (if absent)
 
 Doctrine (identical in every repo):
-  * every value is kind=measured (read from an artifact of this run), estimated (computed from design parameters
-    or a pre-synthesis elaboration) or not_attributable (no data source: value NULL, `detail` says why);
+  * every value is kind=measured (read from an artifact of this run), estimated (MODELED from measured inputs x a
+    documented coefficient: metrics/coefficients.default.json, overridden key by key by metrics/coefficients.json)
+    or not_attributable (no data source: value NULL, `detail` says why);
   * an artifact that is missing is recorded as NOT_RUN - never filled in; a skip is not a pass;
   * metrics are NOT on the gate: this runs after (or around) the repo's own make targets and never makes a DV env
-    do extra work to produce a number.
+    do extra work to produce a number.  The out-of-gate passes it runs itself (a yosys generic synth, a Verilator
+    lint) time nothing and feed no DV env.
 
---run   runs each listed root make target, wall-clock timed (category flow, PASS/FAIL), its output captured to
-        metrics/_capture/flow-<target>.log and scanned for standard summaries (cocotb TESTS=/PASS=/FAIL=, UVM report
-        summary, pytest, Bazel).  Without --run only artifacts already on disk are read (they may be stale).
-Generic artifact discovery (switch any off with "auto": {"<name>": false} in metrics.json):
-  design    RTL files / lines / modules under RTL_DIR; concurrent (SVA) + immediate assert/assume/cover and
-            covergroups across the repo (static counts, measured)
-  formal    every *.sby (not the _*.sby tool-adapted copies): its [tasks] -> <dir>/[_]<base>_<task>/status (or
-            <dir>/[_]<base>/status) -> PASS/FAIL/NOT_RUN
-  junit     JUnit XML (cocotb results.xml, pytest --junitxml) -> tests / failures per file
-  lcov      lcov *.info -> line % and branch % (Verilator --coverage, cocotb + lcov)
-  resource  yosys coarse elaboration of DUT_TOP -> flop / memory bits, coarse cells (estimated)
-  swarm     docker/last-run-metrics.json -> tokens per model of the last swarm run
-Repo-specific rows: metrics.json `tests` (log + PASS regex), `extract` (regex on a file), `json` (a key of a JSON
-file), `estimates` (design-parameter rows, kind=estimated), `gaps` (not_attributable rows), and an optional
-metrics/collect_local.py with collect(r, ctx) [and power(r, ctx)].
+Four domains (the dashboard sections):
+  verification  flow PASS/FAIL; test summaries in the captured flow logs (cocotb, UVM report summary, pytest,
+                Bazel) and JUnit XML; lcov line/branch %; formal per .sby [tasks] entry + BMC depth + summary;
+                repo-declared rows (metrics.json tests / extract / json); random regression (--rr-run)
+  design        RTL files / lines / modules + per-module lines; concurrent + immediate assertion and covergroup
+                counts; yosys generic synth of DUT_TOP (flattened: cells, flops, memory bits, comb path levels;
+                gate equivalents + Fmax estimated; per-module cells / flops); verilator --lint-only -Wall counts
+  compute       per flow: wall, user+sys core-seconds, peak RSS, CPU % (rusage of the make process tree - exact,
+                no wrapper inside the flow); runner vCPU / RAM (cgroup-aware); CPU energy + CI cost (estimated)
+  ai            the last swarm run (docker/last-run-metrics.json, only if newer than the previous collection):
+                tokens per model (input / output / cache), CLI-reported cost, duration, turns; energy (estimated);
+                per-agent split is not attributable (the CLI aggregates subagents); branch diff size vs default
+Advisory regression flags: every measured/estimated number is compared with the previous run on the same branch
+that has the same metric (direction + dead band in coefficients `regression`).  Printed, stored in
+runs.regressions, shown by the dashboard; they never change the exit code.  Exit 1 iff a row of this run is FAIL.
 """
 import argparse
 import datetime
@@ -37,6 +41,7 @@ import glob
 import importlib.util
 import json
 import os
+import platform
 import re
 import shutil
 import sqlite3
@@ -44,18 +49,26 @@ import subprocess
 import sys
 import time
 
+COLLECTOR_VERSION = "2.0"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DB = os.path.join(HERE, "metrics.db")
 SCHEMA = os.path.join(HERE, "schema.sql")
 CONFIG = os.path.join(HERE, "metrics.json")
+COEFF_DEFAULT = os.path.join(HERE, "coefficients.default.json")
+COEFF_REPO = os.path.join(HERE, "coefficients.json")
 CAPTURE = os.path.join(HERE, "_capture")
 SKIP_DIRS = {".git", "node_modules", "obj_dir", "__pycache__", ".bazel", "bazel-out", "_capture", "target",
              ".railway-import", "build", "sim_build_x4", ".venv", "venv"}
 FLOW_TIMEOUT = int(os.environ.get("METRICS_FLOW_TIMEOUT", "2700"))   # seconds per flow (default 45 min)
+QUIET = False
 
 
-# --------------------------------------------------------------------------------------------------- helpers
+def log(msg):
+    if not QUIET:
+        print(f"collect: {msg}", flush=True)
+
+
 def rel(p):
     return p if os.path.isabs(p) else os.path.join(ROOT, p)
 
@@ -118,43 +131,10 @@ def walk(patterns, roots=None):
     return sorted(out)
 
 
-def tool_versions():
-    v = {}
-    for name, cmd in [("iverilog", "iverilog -V 2>&1 | head -1"), ("verilator", "verilator --version"),
-                      ("yosys", "yosys -V"), ("sby", "sby --version 2>/dev/null || (command -v sby >/dev/null && echo present)"),
-                      ("python", "python3 --version"),
-                      ("cocotb", "python3 -c 'import cocotb;print(cocotb.__version__)' 2>/dev/null")]:
-        exe = "python3" if name in ("python", "cocotb") else name
-        out = sh(cmd) if shutil.which(exe) else ""
-        v[name] = out.splitlines()[0] if out else "not found"
-    return v
-
-
-class Run:
-    def __init__(self, con, run_id):
-        self.con, self.run_id, self.n = con, run_id, 0
-
-    def add(self, category, name, value=None, unit=None, kind="measured", status=None, source=None, detail=None):
-        assert kind in ("measured", "estimated", "not_attributable")
-        if kind == "not_attributable":
-            value = None
-        self.con.execute("INSERT INTO metrics VALUES (?,?,?,?,?,?,?,?,?)",
-                         (self.run_id, category, name, value, unit, status, kind, source, detail))
-        self.n += 1
-
-
-class Ctx:
-    """What a repo's metrics/collect_local.py gets: paths, profile, config and the helpers above."""
-    def __init__(self, cfg, prof, ran_flows):
-        self.root, self.cfg, self.profile, self.ran_flows = ROOT, cfg, prof, ran_flows
-        self.rel, self.relpath, self.sh, self.walk = rel, relpath, sh, walk
-
-
 def auto_on(cfg, name, default=True):
     return bool(cfg.get("auto", {}).get(name, default))
 
 
-# --------------------------------------------------------------------------------------------------- flows
 SUMMARY_RX = [
     # (label, regex, groups -> (total, fail))  every occurrence in the log is summed
     ("cocotb", re.compile(r"TESTS=(\d+)\s+PASS=(\d+)\s+FAIL=(\d+)(?:\s+SKIP=(\d+))?"),
@@ -166,6 +146,8 @@ SUMMARY_RX = [
     ("bazel", re.compile(r"Executed \d+ out of (\d+) tests?: (?:(\d+) tests? pass)?(?:.*?(\d+) fails?)?"),
      lambda m: (int(m.group(1)), int(m.group(3) or 0))),
 ]
+
+
 UVM_RX = re.compile(r"UVM_(ERROR|FATAL)\s*:\s*(\d+)")
 
 
@@ -194,77 +176,10 @@ def scan_flow_log(r, flow, log):
               f"UVM_ERROR={err} UVM_FATAL={fat} over {len(blocks)} report summary block(s)")
 
 
-def run_flows(r, flows):
-    """Run each root make target, timed.  A flow that exceeds FLOW_TIMEOUT is killed (the whole process group, so
-    simulator children go too) and recorded FAIL - a hung flow must not hold a container (and its bill) forever."""
-    os.makedirs(CAPTURE, exist_ok=True)
-    for f in flows:
-        print(f"collect: make {f}: started (timeout {FLOW_TIMEOUT} s)", flush=True)
-        log = os.path.join(CAPTURE, "flow-" + re.sub(r"[^A-Za-z0-9_.-]", "_", f) + ".log")
-        t0 = time.monotonic()
-        with open(log, "w") as fh:
-            p = subprocess.Popen(["make", f], cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, text=True,
-                                 start_new_session=True)
-            timed_out = False
-            try:
-                p.wait(timeout=FLOW_TIMEOUT)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                try:
-                    os.killpg(p.pid, 9)
-                except ProcessLookupError:
-                    pass
-                p.wait()
-        dt = time.monotonic() - t0
-        st = "PASS" if (p.returncode == 0 and not timed_out) else "FAIL"
-        detail = None
-        if st == "FAIL":
-            tail = open(log, errors="replace").read()[-800:]
-            detail = (f"TIMEOUT after {FLOW_TIMEOUT} s (killed); " if timed_out else f"exit {p.returncode}; ") + tail
-        r.add("flow", f"make {f}", round(dt, 2), "s", "measured", st, "wall clock around `make`", detail)
-        scan_flow_log(r, f, log)
-        print(f"collect: make {f}: {st}{' (TIMEOUT)' if timed_out else ''} in {dt:.1f} s", flush=True)
-
-
-# --------------------------------------------------------------------------------------------------- generic artifacts
 HDL_EXT = (".sv", ".v", ".svh", ".vh")
+
+
 SRC_EXT = HDL_EXT + (".scala", ".vhd", ".vhdl")
-
-
-def design(r, cfg, prof):
-    rtl_dir = cfg.get("rtl", {}).get("dir") or prof.get("RTL_DIR", "rtl")
-    files = [p for p in walk(["*" + e for e in SRC_EXT], [rtl_dir])]
-    if not files:
-        r.add("design", "rtl_files", kind="not_attributable", source=rtl_dir, detail=f"no HDL sources under {rtl_dir}/")
-    else:
-        lines = mods = 0
-        for p in files:
-            for ln in open(p, errors="replace"):
-                s = ln.strip()
-                if s and not s.startswith(("//", "*", "/*")):
-                    lines += 1
-                if re.match(r"\s*(module|class)\s+\w", ln) and not re.match(r"\s*class\s+\w+\s*;", ln):
-                    mods += 1
-        langs = sorted({os.path.splitext(p)[1] for p in files})
-        r.add("design", "rtl_files", float(len(files)), "files", "measured", None, rtl_dir + "/", " ".join(langs))
-        r.add("design", "rtl_lines", float(lines), "lines", "measured", None, rtl_dir + "/",
-              "non-blank, non-comment source lines")
-        r.add("design", "rtl_modules", float(mods), "modules", "measured", None, rtl_dir + "/",
-              "`module` (HDL) / `class` (Scala) declarations")
-    # verification collateral: counted over every HDL file in the repo (RTL may be assertion-free by doctrine)
-    hdl = walk(["*" + e for e in HDL_EXT])
-    pats = {"sva_assert": r"\bassert\s+property\b", "sva_assume": r"\bassume\s+property\b",
-            "sva_cover": r"\bcover\s+property\b",
-            "immediate_assert": r"\bassert\s*(?:final\s*|#0\s*)?\(", "immediate_assume": r"\bassume\s*\(",
-            "immediate_cover": r"\bcover\s*\(", "covergroups": r"^\s*covergroup\b"}
-    cnt = dict.fromkeys(pats, 0)
-    for p in hdl:
-        txt = re.sub(r"//[^\n]*", "", open(p, errors="replace").read())
-        for k, rx in pats.items():
-            cnt[k] += len(re.findall(rx, txt, re.M))
-    for k, v in cnt.items():
-        r.add("design", k, float(v), "count", "measured", None, f"{len(hdl)} HDL files",
-              "occurrences in source (static count, not a hit count)")
 
 
 def sby_tasks(path):
@@ -279,29 +194,6 @@ def sby_tasks(path):
             if name and name != "--":
                 tasks.append(name)
     return tasks
-
-
-def formal(r, cfg):
-    # tool-adapted copies (`_<base>.sby`, written by a formal Makefile) are not separate jobs
-    files = [f for f in walk(["*.sby"]) if not os.path.basename(f).startswith("_")]
-    if not files:
-        r.add("formal", "sby_jobs", kind="not_attributable", detail="no *.sby in the repo")
-        return
-    for sby in files:
-        d, base = os.path.dirname(sby), os.path.splitext(os.path.basename(sby))[0]
-        tasks = sby_tasks(sby)
-        for t in tasks or [None]:
-            name = f"{base}.{t}" if t else base
-            job = f"{base}_{t}" if t else base
-            cands = [os.path.join(d, x, "status") for x in (job, "_" + job)]   # plain or tool-adapted run
-            have = [c for c in cands if os.path.exists(c)]
-            stf = max(have, key=os.path.getmtime) if have else cands[0]
-            if have:
-                s = open(stf).read().split()
-                r.add("formal", name, None, None, "measured", s[0] if s else "?", relpath(stf))
-            else:
-                r.add("formal", name, kind="not_attributable", status="NOT_RUN", source=relpath(stf),
-                      detail="no status file (formal not run)")
 
 
 def junit(r, cfg):
@@ -347,86 +239,6 @@ def lcov(r, cfg):
                   f"{brh}/{brf} branches (lcov)")
 
 
-def resource(r, cfg, prof):
-    rc = cfg.get("rtl", {})
-    top = rc.get("top") or prof.get("DUT_TOP")
-    rtl_dir = rc.get("dir") or prof.get("RTL_DIR", "rtl")
-    if not shutil.which("yosys"):
-        r.add("resource", "flop_bits", kind="not_attributable", status="NOT_RUN", detail="yosys not on PATH")
-        return
-    files = [relpath(p) for g in (rc.get("files") or []) for p in sorted(glob.glob(rel(g)))] or \
-            [relpath(p) for p in walk(["*.sv", "*.v"], [rtl_dir])]
-    if not files or not top:
-        r.add("resource", "flop_bits", kind="not_attributable",
-              detail=f"no Verilog/SV sources under {rtl_dir}/ or no DUT_TOP (generated RTL: set rtl.files in metrics.json)")
-        return
-    pkgs = [f for f in files if re.search(r"(_pkg|_defs|pkg)\.sv$", f)]
-    files = pkgs + [f for f in files if f not in pkgs and not f.endswith((".svh", ".vh"))]
-    incs = sorted({os.path.dirname(f) or "." for f in files})
-    net = os.path.join(CAPTURE, "netlist.json")
-    os.makedirs(CAPTURE, exist_ok=True)
-    ok = lambda s: subprocess.run(["yosys", "-q", "-p", s], cwd=ROOT, capture_output=True).returncode == 0
-    native = ok("help read_slang")                       # upstream Yosys with slang built in
-    plugin = not native and ok("plugin -i slang")         # yosys-slang as a plugin
-    fe = rc.get("frontend") or ("slang" if native or plugin else "verilog")
-    inc = " ".join(f"-I {i}" for i in incs)
-    defs = " ".join(f"-D{d}" for d in rc.get("defines", []))
-    if fe == "slang":
-        read = f"{'plugin -i slang; ' if plugin else ''}read_slang --single-unit {inc} {defs} --top {top} {' '.join(files)}"
-    else:
-        read = f"read_verilog -sv {inc} {defs} {' '.join(files)}; hierarchy -top {top}"
-    script = f"{read}; proc; flatten; opt -fast; memory -nomap; opt_clean; write_json {net}"
-    t0 = time.monotonic()
-    try:
-        res = subprocess.run(["yosys", "-q", "-p", script], cwd=ROOT, capture_output=True, text=True,
-                             timeout=int(rc.get("timeout_s", 1200)))
-    except subprocess.TimeoutExpired:
-        r.add("resource", "flop_bits", kind="not_attributable", status="FAIL", source="yosys",
-              detail="yosys coarse elaboration timed out")
-        return
-    dt = time.monotonic() - t0
-    if res.returncode != 0 or not os.path.exists(net):
-        # an elaboration problem in the estimator is not a DV failure: record it, do not fail the run
-        r.add("resource", "flop_bits", kind="not_attributable", status="NOT_RUN", source=f"yosys ({fe})",
-              detail="coarse elaboration failed (set rtl.files / rtl.frontend / rtl.defines in metrics.json): "
-                     + (res.stderr or res.stdout)[-300:])
-        return
-    mods = json.load(open(net))["modules"]
-    m = mods.get(top) or next(iter(mods.values()))
-    ff = mem = 0
-    for c in m["cells"].values():
-        t, p = c["type"], c.get("parameters", {})
-        try:
-            if "dff" in t.lower():
-                ff += int(p["WIDTH"], 2)
-            if t.startswith("$mem"):
-                mem += int(p["WIDTH"], 2) * int(p["SIZE"], 2)
-        except (KeyError, ValueError):
-            pass
-    src = f"yosys ({fe}) proc/flatten/opt/memory -nomap, coarse cells"
-    r.add("resource", "flop_bits", float(ff), "bits", "estimated", None, src,
-          f"sum of $dff-family widths after coarse elaboration of {top} ({dt:.0f} s); pre-optimisation, no liberty")
-    r.add("resource", "memory_bits", float(mem), "bits", "estimated", None, src, "inferred $mem arrays")
-    r.add("resource", "coarse_cells", float(len(m["cells"])), "cells", "estimated", None, src,
-          "RTLIL coarse cells (word-level), not gates")
-
-
-def swarm(r):
-    p = rel("docker/last-run-metrics.json")
-    if os.path.exists(p):
-        d = json.load(open(p))
-        for row in d.get("agents", []):
-            r.add("swarm", f"{row.get('agent')}x{row.get('model')}", row.get("tokens"), "tokens", "measured",
-                  row.get("status"), "docker/last-run-metrics.json")
-        if d.get("total_cost_usd") is not None:
-            r.add("swarm", "cost", d["total_cost_usd"], "USD", "measured", None, "docker/last-run-metrics.json",
-                  "as reported by the Claude Code CLI")
-    else:
-        r.add("swarm", "agent_x_model", kind="not_attributable", status="NOT_RUN",
-              detail="no swarm run recorded (docker/last-run-metrics.json absent)")
-
-
-# --------------------------------------------------------------------------------------------------- repo-declared rows
 def _num(s):
     try:
         return float(s)
@@ -506,7 +318,6 @@ def local_module(cfg):
     return mod
 
 
-# --------------------------------------------------------------------------------------------------- rr / import
 def rr_ingest(r, run_dir, corpus_path):
     """Random-regression results (<RR_DIR>/runs/<ts>/results.jsonl + triage.json, <RR_DIR>/corpus.json) -> category
     'rr'.  Every number is counted from those files (kind=measured); a missing file is NOT_RUN."""
@@ -548,21 +359,713 @@ def rr_ingest(r, run_dir, corpus_path):
         r.add("rr", "corpus_entries", kind="not_attributable", status="NOT_RUN", detail="corpus.json absent")
 
 
+def init_config(prof):
+    if os.path.exists(CONFIG):
+        print(f"collect: {relpath(CONFIG)} exists; left alone")
+        return 0
+    cfg = {
+        "title": prof.get("PROJECT") or os.path.basename(ROOT),
+        "rtl": {"dir": prof.get("RTL_DIR", "rtl"), "top": prof.get("DUT_TOP", "")},
+        "auto": {"design": True, "formal": True, "junit": True, "lcov": True, "resource": True, "lint": True, "ai": True},
+        "tests": [], "extract": [], "json": [], "estimates": [], "gaps": [],
+    }
+    with open(CONFIG, "w") as fh:
+        json.dump(cfg, fh, indent=2)
+        fh.write("\n")
+    print(f"collect: wrote starter {relpath(CONFIG)} (edit it; see metrics/README.md)")
+    return 0
+
+
+
+def deep_merge(a, b):
+    out = dict(a)
+    for k, v in (b or {}).items():
+        out[k] = deep_merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def load_coeff():
+    """Kit defaults, overridden key by key by the repo's metrics/coefficients.json (repo wins)."""
+    c = {}
+    for p in (COEFF_DEFAULT, COEFF_REPO):
+        if os.path.exists(p):
+            try:
+                c = deep_merge(c, json.load(open(p)))
+            except ValueError as e:
+                print(f"collect: WARNING: {relpath(p)} is not valid JSON ({e}); ignored", file=sys.stderr)
+    return c
+
+
+def tool_versions():
+    v = {}
+    for name, exe, cmd in [("iverilog", "iverilog", "iverilog -V 2>&1 | head -1"),
+                           ("verilator", "verilator", "verilator --version"),
+                           ("yosys", "yosys", "yosys -V"), ("sby", "sby", "sby --version 2>/dev/null || echo present"),
+                           ("python", "python3", "python3 --version"),
+                           ("cocotb", "python3", "python3 -c 'import cocotb;print(cocotb.__version__)' 2>/dev/null")]:
+        out = sh(cmd) if shutil.which(exe) else ""
+        v[name] = out.splitlines()[0] if out else "not found"
+    return v
+
+
+class Run:
+    def __init__(self, con, run_id):
+        self.con, self.run_id, self.n = con, run_id, 0
+
+    def add(self, category, name, value=None, unit=None, kind="measured", status=None, source=None, detail=None,
+            scope=""):
+        assert kind in ("measured", "estimated", "not_attributable")
+        if kind == "not_attributable":
+            value = None
+        self.con.execute("INSERT INTO metrics (run_id, category, name, value, unit, status, kind, source, detail, scope)"
+                         " VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         (self.run_id, category, name, value, unit, status, kind, source, detail, scope or ""))
+        self.n += 1
+
+
+class Ctx:
+    """What a repo's metrics/collect_local.py gets: paths, profile, config, coefficients and the helpers above."""
+    def __init__(self, cfg, prof, ran_flows, coeff=None):
+        self.root, self.cfg, self.profile, self.ran_flows, self.coeff = ROOT, cfg, prof, ran_flows, coeff or {}
+        self.rel, self.relpath, self.sh, self.walk = rel, relpath, sh, walk
+
+
+# --------------------------------------------------------------------------------------------------- runner
+def detect_trigger():
+    e = os.environ
+    if e.get("SWARM_BRANCH"):
+        return "swarm"
+    if e.get("RAILWAY_ENVIRONMENT") or e.get("RAILWAY_PROJECT_ID") or e.get("RAILWAY_SERVICE_NAME"):
+        return "railway"
+    if e.get("GITHUB_ACTIONS"):
+        return "ci"
+    if e.get("CODESPACES"):
+        return "codespaces"
+    return "local"
+
+
+def runner_info():
+    """(descriptor, vcpu, ram_mb, detail): cgroup limits win over the host's numbers (a Railway / container slice)."""
+    vcpu = os.cpu_count() or 0
+    det = []
+    try:
+        q, p = open("/sys/fs/cgroup/cpu.max").read().split()
+        if q != "max":
+            vcpu = max(1, min(vcpu, round(int(q) / int(p))))
+            det.append("vCPU from cgroup cpu.max")
+    except (OSError, ValueError):
+        pass
+    ram = None
+    try:
+        ram = int(re.search(r"MemTotal:\s+(\d+)", open("/proc/meminfo").read()).group(1)) // 1024
+    except (OSError, AttributeError):
+        pass
+    for p in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+        try:
+            v = open(p).read().strip()
+            if v != "max" and int(v) < (1 << 60):
+                ram = min(ram or 1 << 40, int(v) // (1 << 20))
+                det.append(f"RAM from {p}")
+                break
+        except (OSError, ValueError):
+            pass
+    desc = f"{platform.system()} {platform.release()} {platform.machine()}"
+    return desc, vcpu, ram, "; ".join(det) or "os.cpu_count() + /proc/meminfo"
+
+
+# --------------------------------------------------------------------------------------------------- flows
+def run_flows(r, flows, trig):
+    """Run each root make target and measure it from the outside: wall clock, and the rusage of the make process
+    tree (os.wait4: user+sys core-seconds and peak RSS of the largest process).  Nothing is injected into the flow.
+    A flow past FLOW_TIMEOUT is killed (whole process group) and recorded FAIL."""
+    os.makedirs(CAPTURE, exist_ok=True)
+    tot_wall = tot_core = 0.0
+    peak = 0.0
+    for f in flows:
+        log(f"make {f}: started (timeout {FLOW_TIMEOUT} s)")
+        lp = os.path.join(CAPTURE, "flow-" + re.sub(r"[^A-Za-z0-9_.-]", "_", f) + ".log")
+        t0 = time.monotonic()
+        timed_out, ru, status = False, None, None
+        with open(lp, "w") as fh:
+            p = subprocess.Popen(["make", f], cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+            while True:
+                pid, st, ru_ = os.wait4(p.pid, os.WNOHANG)
+                if pid:
+                    status, ru = st, ru_
+                    break
+                if time.monotonic() - t0 > FLOW_TIMEOUT:
+                    timed_out = True
+                    try:
+                        os.killpg(p.pid, 9)
+                    except ProcessLookupError:
+                        pass
+                    _, status, ru = os.wait4(p.pid, 0)
+                    break
+                time.sleep(0.2)
+            p.returncode = os.waitstatus_to_exitcode(status)
+        dt = time.monotonic() - t0
+        rc = p.returncode
+        st = "PASS" if (rc == 0 and not timed_out) else "FAIL"
+        detail = None
+        if st == "FAIL":
+            tail = open(lp, errors="replace").read()[-800:]
+            detail = (f"TIMEOUT after {FLOW_TIMEOUT} s (killed); " if timed_out else f"exit {rc}; ") + tail
+        r.add("flow", f"make {f}", round(dt, 2), "s", "measured", st, "wall clock around `make`", detail)
+        core = ru.ru_utime + ru.ru_stime
+        rss = ru.ru_maxrss / 1024.0                    # Linux: KiB
+        src = "os.wait4 rusage of the `make` process tree"
+        r.add("compute", "wall_s", round(dt, 2), "s", "measured", None, "wall clock around `make`", scope=f)
+        r.add("compute", "core_s", round(core, 2), "core-s", "measured", None, src, "user + sys of make and every "
+              "child it waited for", scope=f)
+        r.add("compute", "peak_rss_mb", round(rss, 1), "MiB", "measured", None, src, "largest single process", scope=f)
+        if dt > 0:
+            r.add("compute", "cpu_util_pct", round(100 * core / dt, 1), "%", "measured", None, src,
+                  "core-seconds / wall (100% = one core busy)", scope=f)
+        tot_wall, tot_core, peak = tot_wall + dt, tot_core + core, max(peak, rss)
+        scan_flow_log(r, f, lp)
+        log(f"make {f}: {st}{' (TIMEOUT)' if timed_out else ''} in {dt:.1f} s, {core:.1f} core-s, peak {rss:.0f} MiB")
+    return tot_wall, tot_core, peak
+
+
+def compute_totals(r, flows, totals, trig, coeff):
+    desc, vcpu, ram, rdet = runner_info()
+    r.add("compute", "runner_vcpu", float(vcpu), "vCPU", "measured", None, "runner", rdet)
+    if ram:
+        r.add("compute", "runner_ram_mb", float(ram), "MiB", "measured", None, "runner", rdet)
+    if not flows:
+        r.add("compute", "wall_s", kind="not_attributable", status="NOT_RUN",
+              detail="no flows run by this collection (collect.py without --run): nothing was timed")
+        return
+    wall, core, peak = totals
+    r.add("compute", "wall_s", round(wall, 2), "s", "measured", None, "sum over the flows", f"{len(flows)} flow(s)")
+    r.add("compute", "core_s", round(core, 2), "core-s", "measured", None, "sum over the flows")
+    r.add("compute", "peak_rss_mb", round(peak, 1), "MiB", "measured", None, "max over the flows")
+    ce = coeff.get("cpu_energy", {})
+    if ce.get("watts_per_core"):
+        wh = core / 3600.0 * ce["watts_per_core"] * ce.get("pue", 1.0)
+        r.add("compute", "cpu_energy_wh", round(wh, 4), "Wh", "estimated", None, "coefficients:cpu_energy",
+              f"measured {core:.1f} core-s x {ce['watts_per_core']} W/core x PUE {ce.get('pue', 1.0)} - modeled, "
+              "no wall-plug meter")
+    rate = coeff.get("ci_compute_cost_usd_per_core_hour", {}).get(trig)
+    if rate is not None:
+        r.add("compute", "ci_cost_usd", round(core / 3600.0 * rate, 5), "USD", "estimated", None,
+              f"coefficients:ci_compute_cost_usd_per_core_hour.{trig}",
+              f"measured core-s x {rate} USD/core-hour ({trig})")
+
+
+# --------------------------------------------------------------------------------------------------- design
+NOT_RTL = ["tb_*", "*_tb.*", "*_tb_*", "*testbench*", "*_sva.*", "*_sva_*", "*_chk.*", "*_bind.*", "*_bind_*",
+           "*_assert*", "*_props.*", "*_formal.*", "*_cov.*"]
+
+
+def rtl_sources(cfg, prof, exts=HDL_EXT):
+    """RTL files: metrics.json rtl.files (globs) if given, else every HDL file under RTL_DIR - minus testbench /
+    checker / SVA / bind files (NOT_RTL name patterns; rtl.exclude adds globs, rtl.exclude_default=false keeps them)."""
+    import fnmatch
+    rc = cfg.get("rtl", {})
+    rtl_dir = rc.get("dir") or prof.get("RTL_DIR", "rtl")
+    files = [p for g in (rc.get("files") or []) for p in sorted(glob.glob(rel(g)))]
+    if not files:
+        files = walk(["*" + e for e in exts], [rtl_dir])
+        pats = (NOT_RTL if rc.get("exclude_default", True) else []) + rc.get("exclude", [])
+        files = [f for f in files if not any(fnmatch.fnmatch(os.path.basename(f), x) or fnmatch.fnmatch(relpath(f), x)
+                                              for x in pats)]
+    return rtl_dir, files
+
+
+def _code_lines(lines):
+    n, blk = 0, False
+    for ln in lines:
+        s = ln.strip()
+        if blk:
+            if "*/" in s:
+                blk, s = False, s.split("*/", 1)[1].strip()
+            else:
+                continue
+        if s.startswith("/*"):
+            if "*/" not in s:
+                blk = True
+            continue
+        if s and not s.startswith("//"):
+            n += 1
+    return n
+
+
+def design(r, cfg, prof):
+    rtl_dir, files = rtl_sources(cfg, prof, SRC_EXT)          # testbench / checker files excluded (NOT_RTL)
+    if not files:
+        r.add("design", "rtl_files", kind="not_attributable", source=rtl_dir, detail=f"no HDL sources under {rtl_dir}/")
+    else:
+        lines = mods = 0
+        per_mod = []
+        for p in files:
+            src = open(p, errors="replace").read().splitlines()
+            lines += _code_lines(src)
+            cur, start = None, 0
+            for i, ln in enumerate(src):
+                m = re.match(r"\s*(?:module|macromodule)\s+(?:automatic\s+)?([A-Za-z_]\w*)", ln)
+                if m and cur is None:
+                    cur, start = m.group(1), i
+                    mods += 1
+                elif cur and re.match(r"\s*endmodule\b", ln):
+                    per_mod.append((cur, _code_lines(src[start:i + 1]), relpath(p)))
+                    cur = None
+                elif p.endswith(".scala") and re.match(r"\s*class\s+\w+.*extends\s+(Module|RawModule|LazyModule)", ln):
+                    mods += 1
+        langs = sorted({os.path.splitext(p)[1] for p in files})
+        r.add("design", "rtl_files", float(len(files)), "files", "measured", None, rtl_dir + "/", " ".join(langs))
+        r.add("design", "rtl_lines", float(lines), "lines", "measured", None, rtl_dir + "/",
+              "non-blank, non-comment source lines")
+        r.add("design", "rtl_modules", float(mods), "modules", "measured", None, rtl_dir + "/",
+              "`module` declarations (Scala: classes extending a Chisel Module)")
+        for name, n, src in per_mod:
+            r.add("design", "rtl_lines", float(n), "lines", "measured", None, src, "module body", scope=name)
+    # verification collateral: counted over every HDL file in the repo (RTL may be assertion-free by doctrine)
+    hdl = walk(["*" + e for e in HDL_EXT])
+    pats = {"sva_assert": r"\bassert\s+property\b", "sva_assume": r"\bassume\s+property\b",
+            "sva_cover": r"\bcover\s+property\b",
+            "immediate_assert": r"\bassert\s*(?:final\s*|#0\s*)?\(", "immediate_assume": r"\bassume\s*\(",
+            "immediate_cover": r"\bcover\s*\(", "covergroups": r"^\s*covergroup\b"}
+    cnt = dict.fromkeys(pats, 0)
+    for p in hdl:
+        txt = re.sub(r"//[^\n]*", "", open(p, errors="replace").read())
+        txt = re.sub(r"/\*.*?\*/", "", txt, flags=re.S)
+        for k, rx in pats.items():
+            cnt[k] += len(re.findall(rx, txt, re.M))
+    for k, v in cnt.items():
+        r.add("design", k, float(v), "count", "measured", None, f"{len(hdl)} HDL files",
+              "occurrences in source (static count, not a hit count)")
+
+
+def _yosys_read(cfg, prof, files, top):
+    """(read script, frontend name, note) for the repo's RTL: slang (native or plugin) when available, else the
+    built-in Verilog frontend; metrics.json rtl.frontend / rtl.defines / rtl.files override."""
+    rc = cfg.get("rtl", {})
+    def ok(script):          # old yosys exits 0 on `help <unknown>`: look at the text too
+        p = subprocess.run(["yosys", "-p", script], cwd=ROOT, capture_output=True, text=True)
+        return p.returncode == 0 and not re.search(r"No such command|Can't load|cannot open|ERROR", p.stdout + p.stderr)
+    native = ok("help read_slang")
+    plugin = not native and ok("plugin -i slang")
+    fe = rc.get("frontend") or ("slang" if native or plugin else "verilog")
+    files = [f for f in files if not f.endswith((".svh", ".vh"))]
+    pkgs = [f for f in files if re.search(r"(_pkg|_defs|pkg)\.sv$", f)]
+    files = pkgs + [f for f in files if f not in pkgs]
+    incs = sorted({os.path.dirname(f) or "." for f in files})
+    inc = " ".join(f"-I {i}" for i in incs)
+    defs = " ".join(f"-D{d}" for d in rc.get("defines", []))
+    if fe == "slang":
+        read = f"{'plugin -i slang; ' if plugin else ''}read_slang --single-unit {inc} {defs} --top {top} {' '.join(files)}"
+    else:
+        read = f"read_verilog -sv {inc} {defs} {' '.join(files)}"
+    return read, fe
+
+
+def _first_error(out):
+    errs = [l.strip() for l in out.splitlines() if "ERROR" in l]
+    return (errs[0] if errs else out.strip()[-300:])[:400]
+
+
+FLOP_RX = re.compile(r"^\$_(S?DFF|DFFE|SDFFE|SDFFCE|DFFSR|DFFSRE|ALDFF|ALDFFE)")
+LATCH_RX = re.compile(r"^\$_(DLATCH|SR_)")
+
+
+def _netlist_stats(mod, weights, default_w):
+    cells = flops = latches = 0
+    ge, mem_bits, unweighted = 0.0, 0, 0
+    for c in mod.get("cells", {}).values():
+        t = c["type"]
+        p = c.get("parameters", {})
+        if t.startswith("$mem"):
+            try:
+                mem_bits += int(p["WIDTH"], 2) * int(p["SIZE"], 2)
+            except (KeyError, ValueError):
+                pass
+            continue
+        if not t.startswith("$"):
+            continue                       # a submodule instance (hierarchical netlist)
+        cells += 1
+        if FLOP_RX.match(t):
+            flops += 1
+            ge += weights.get("dff", default_w)
+        elif LATCH_RX.match(t):
+            latches += 1
+            ge += weights.get("latch", default_w)
+        elif t in weights:
+            ge += weights[t]
+        else:
+            ge += default_w
+            unweighted += 1
+    return dict(cells=cells, flops=flops, latches=latches, ge=ge, mem_bits=mem_bits, unweighted=unweighted)
+
+
+def synth(r, cfg, prof, coeff):
+    """Out-of-gate yosys generic synthesis of DUT_TOP (no liberty): flattened totals + per-module numbers."""
+    rc = cfg.get("rtl", {})
+    top = rc.get("top") or prof.get("DUT_TOP")
+    if not shutil.which("yosys"):
+        r.add("resource", "cells", kind="not_attributable", status="NOT_RUN", detail="yosys not on PATH")
+        return
+    rtl_dir, files = rtl_sources(cfg, prof, (".sv", ".v", ".svh", ".vh"))
+    files = [relpath(f) for f in files]
+    if not files or not top:
+        r.add("resource", "cells", kind="not_attributable",
+              detail=f"no Verilog/SV sources under {rtl_dir}/ or no DUT_TOP (generated RTL: set rtl.files in metrics.json)")
+        return
+    read, fe = _yosys_read(cfg, prof, files, top)
+    os.makedirs(CAPTURE, exist_ok=True)
+    flat, hier, ltp = (os.path.join(CAPTURE, x) for x in ("synth_flat.json", "synth_hier.json", "synth_ltp.txt"))
+    for x in (flat, hier, ltp):
+        if os.path.exists(x):
+            os.remove(x)
+    common = "proc; opt -full; wreduce; alumacc; opt; memory -nomap; opt_clean; techmap; opt -fast; opt_clean"
+    script = (f"{read}; hierarchy -top {top}; design -save elab; "
+              f"flatten; {common}; write_json {flat}; tee -q -o {ltp} ltp -noff; "
+              f"design -load elab; {common}; write_json {hier}")
+    t0 = time.monotonic()
+    try:
+        res = subprocess.run(["yosys", "-q", "-p", script], cwd=ROOT, capture_output=True, text=True,
+                             timeout=int(rc.get("timeout_s", 1800)))
+    except subprocess.TimeoutExpired:
+        r.add("resource", "cells", kind="not_attributable", status="NOT_RUN", source="yosys",
+              detail="generic synthesis timed out (metrics.json rtl.timeout_s)")
+        return
+    dt = time.monotonic() - t0
+    if res.returncode != 0 or not os.path.exists(flat):
+        r.add("resource", "cells", kind="not_attributable", status="NOT_RUN", source=f"yosys ({fe})",
+              detail="generic synthesis failed (set rtl.files / rtl.frontend / rtl.defines / rtl.exclude in "
+                     "metrics.json): " + _first_error(res.stdout + res.stderr))
+        return
+    gec = coeff.get("gate_equivalents", {})
+    weights, dw = gec.get("weights", {}), gec.get("default", 1.0)
+    src = f"yosys {fe} generic synth (proc/opt/memory -nomap/techmap, no liberty), top={top}"
+    mods = json.load(open(flat))["modules"]
+    s = _netlist_stats(mods.get(top) or next(iter(mods.values())), weights, dw)
+    r.add("resource", "cells", float(s["cells"]), "cells", "estimated", None, src,
+          f"generic gate-level cells, flattened ({dt:.0f} s); no liberty, so a trend number")
+    r.add("resource", "flops", float(s["flops"]), "flops", "measured", None, src, "1-bit $_DFF* cells after techmap")
+    if s["latches"]:
+        r.add("resource", "latches", float(s["latches"]), "latches", "measured", None, src, "$_DLATCH* / $_SR_ cells")
+    r.add("resource", "memory_bits", float(s["mem_bits"]), "bits", "measured", None, src,
+          "$mem_v2 arrays kept unmapped (memory -nomap): WIDTH x SIZE")
+    r.add("resource", "gate_equivalents", round(s["ge"], 1), "GE", "estimated", None, "coefficients:gate_equivalents",
+          f"generic cells x NAND2-equivalent weights; {s['unweighted']} cell(s) at the default weight")
+    lv = None
+    if os.path.exists(ltp):
+        m = re.search(r"length=(\d+)", open(ltp).read())
+        lv = int(m.group(1)) if m else None
+    if lv is not None:
+        r.add("resource", "comb_path_levels", float(lv), "levels", "measured", None, "yosys ltp -noff (flattened)",
+              "longest topological path through generic cells, flops cut")
+        fe_ = coeff.get("fmax_estimate", {})
+        if fe_.get("ns_per_level"):
+            ns = lv * fe_["ns_per_level"] + fe_.get("clk_overhead_ns", 0.0)
+            r.add("resource", "fmax_mhz", round(1000.0 / ns, 1) if ns > 0 else None, "MHz", "estimated", None,
+                  "coefficients:fmax_estimate", f"1 / ({lv} levels x {fe_['ns_per_level']} ns + "
+                  f"{fe_.get('clk_overhead_ns', 0.0)} ns); no liberty timing - trend only, never sign-off")
+    else:
+        r.add("resource", "comb_path_levels", kind="not_attributable", source="yosys ltp", detail="ltp gave no length")
+    if os.path.exists(hier) and cfg.get("per_module", True):
+        hm = json.load(open(hier))["modules"]
+        inst = {}
+        for m in hm.values():
+            for c in m.get("cells", {}).values():
+                if not c["type"].startswith("$"):
+                    inst[c["type"]] = inst.get(c["type"], 0) + 1
+        for name, m in sorted(hm.items()):
+            if m.get("attributes", {}).get("blackbox"):
+                continue
+            ms = _netlist_stats(m, weights, dw)
+            nm = re.sub(r"^\$paramod\\\\?|\\", "", name)
+            det = f"per module definition (own cells only, submodules excluded); {inst.get(name, 1 if name == top else 0)} instance(s)"
+            r.add("resource", "cells", float(ms["cells"]), "cells", "estimated", None, src + " (hierarchical)", det, scope=nm)
+            r.add("resource", "flops", float(ms["flops"]), "flops", "measured", None, src + " (hierarchical)", det, scope=nm)
+            if ms["mem_bits"]:
+                r.add("resource", "memory_bits", float(ms["mem_bits"]), "bits", "measured", None, src + " (hierarchical)",
+                      det, scope=nm)
+
+
+def lint(r, cfg, prof):
+    """verilator --lint-only -Wall over the RTL (out-of-gate re-run): warning / error counts."""
+    rc = cfg.get("rtl", {})
+    top = rc.get("top") or prof.get("DUT_TOP")
+    if not shutil.which("verilator"):
+        r.add("design", "lint_warnings", kind="not_attributable", status="NOT_RUN", detail="verilator not on PATH")
+        return
+    _, files = rtl_sources(cfg, prof, (".sv", ".v"))
+    files = [relpath(f) for f in files]
+    if not files:
+        r.add("design", "lint_warnings", kind="not_attributable", detail="no Verilog/SV RTL sources")
+        return
+    pkgs = [f for f in files if re.search(r"(_pkg|_defs|pkg)\.sv$", f)]
+    files = pkgs + [f for f in files if f not in pkgs]
+    incs = sorted({os.path.dirname(f) or "." for f in files})
+    cmd = (["verilator", "--lint-only", "-Wall", "-Wno-fatal", "--timing"] + (["--top-module", top] if top else [])
+           + [f"-I{i}" for i in incs] + [f"-D{d}" for d in rc.get("defines", [])] + rc.get("lint_args", []) + files)
+    env = dict(os.environ)
+    env.pop("VERILATOR_ROOT", None)
+    try:
+        res = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=600, env=env)
+    except subprocess.TimeoutExpired:
+        r.add("design", "lint_warnings", kind="not_attributable", status="NOT_RUN", detail="verilator lint timed out")
+        return
+    out = res.stderr + res.stdout
+    w = len(re.findall(r"^%Warning-", out, re.M))
+    e = len(re.findall(r"^%Error(?!: Exiting due to)", out, re.M))
+    src = "verilator --lint-only -Wall (out-of-gate re-run, all warnings on)"
+    r.add("design", "lint_warnings", float(w), "warnings", "measured", None, src, "the repo's own lint may waive some")
+    r.add("design", "lint_errors", float(e), "errors", "measured", "FAIL" if e else None, src,
+          (out.strip().splitlines() or [""])[0][:200] if e else None)
+
+
+# --------------------------------------------------------------------------------------------------- formal
+def sby_depths(path):
+    """{task or '': depth} from an .sby [options] section ('depth N' or 'task: depth N')."""
+    d, sec = {}, None
+    for ln in open(path, errors="replace"):
+        s = ln.strip()
+        if s.startswith("["):
+            sec = s
+            continue
+        if sec == "[options]":
+            m = re.match(r"(?:([\w ]+):\s*)?depth\s+(\d+)", s)
+            if m:
+                for t in (m.group(1) or "").split() or [""]:
+                    d[t] = int(m.group(2))
+    return d
+
+
+def formal(r, cfg):
+    files = [f for f in walk(["*.sby"]) if not os.path.basename(f).startswith("_")]
+    if not files:
+        r.add("formal", "sby_jobs", kind="not_attributable", detail="no *.sby in the repo")
+        return
+    n = ran = ok = 0
+    for sby in files:
+        d, base = os.path.dirname(sby), os.path.splitext(os.path.basename(sby))[0]
+        tasks = sby_tasks(sby)
+        depths = sby_depths(sby)
+        for t in tasks or [None]:
+            n += 1
+            name = f"{base}.{t}" if t else base
+            job = f"{base}_{t}" if t else base
+            cands = [os.path.join(d, x, "status") for x in (job, "_" + job)]   # plain or tool-adapted run
+            have = [c for c in cands if os.path.exists(c)]
+            stf = max(have, key=os.path.getmtime) if have else cands[0]
+            dep = depths.get(t or "", depths.get(""))
+            if have:
+                s = open(stf).read().split()
+                st = s[0] if s else "?"
+                ran += 1
+                ok += st == "PASS"
+                r.add("formal", name, float(dep) if dep is not None else None, "depth" if dep is not None else None,
+                      "measured", st, relpath(stf), f"depth {dep} from {relpath(sby)}" if dep is not None else None)
+            else:
+                r.add("formal", name, kind="not_attributable", status="NOT_RUN", source=relpath(stf),
+                      detail="no status file (formal not run)")
+    r.add("formal", "jobs_total", float(n), "jobs", "measured", None, f"{len(files)} .sby file(s)", "per [tasks] entry")
+    r.add("formal", "jobs_run", float(ran), "jobs", "measured", None, "status files present")
+    r.add("formal", "jobs_pass", float(ok), "jobs", "measured", "PASS" if ran and ok == ran else (None if not ran else "FAIL"),
+          "status files present", f"{ok}/{ran} run job(s) PASS")
+
+
+# --------------------------------------------------------------------------------------------------- ai / swarm
+def model_class(model):
+    m = (model or "").lower()
+    return next((c for c in ("opus", "sonnet", "haiku") if c in m), "other")
+
+
+def ai(r, coeff, since_ts):
+    p = rel("docker/last-run-metrics.json")
+    if not os.path.exists(p):
+        r.add("ai", "tokens_total", kind="not_attributable", status="NOT_RUN",
+              detail="no swarm run recorded (docker/last-run-metrics.json absent)")
+        return
+    mt = datetime.datetime.fromtimestamp(os.path.getmtime(p), datetime.timezone.utc)
+    mts = mt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if since_ts and mts <= since_ts:
+        r.add("ai", "tokens_total", kind="not_attributable", status="NOT_RUN", source="docker/last-run-metrics.json",
+              detail=f"no swarm run since the previous collection (file written {mts}, previous run {since_ts})")
+        return
+    d = json.load(open(p))
+    src = f"docker/last-run-metrics.json ({mts})"
+    st = "PASS" if d.get("rc", 0) == 0 else "FAIL"
+    cls = coeff.get("inference_energy_wh_per_1k_tokens", {}).get("classes", {})
+    total_tok, total_wh = 0, 0.0
+    models = d.get("models")
+    if models:
+        for model, u in models.items():
+            k = {"input": u.get("input", 0), "output": u.get("output", 0), "cache_read": u.get("cache_read", 0),
+                 "cache_creation": u.get("cache_creation", 0)}
+            tok = sum(k.values())
+            total_tok += tok
+            for kk, v in k.items():
+                r.add("ai", f"tokens_{kk}", float(v), "tokens", "measured", None, src, scope=model)
+            r.add("ai", "tokens_total", float(tok), "tokens", "measured", None, src, scope=model)
+            if u.get("cost_usd") is not None:
+                r.add("ai", "cost_usd", float(u["cost_usd"]), "USD", "measured", None, src,
+                      "as reported by the Claude Code CLI (modelUsage.costUSD)", scope=model)
+            c = cls.get(model_class(model)) or cls.get("other")
+            if c:
+                wh = sum(k[kk] / 1000.0 * c.get(kk, 0) for kk in k)
+                total_wh += wh
+                r.add("ai", "energy_wh", round(wh, 3), "Wh", "estimated", None,
+                      f"coefficients:inference_energy_wh_per_1k_tokens.{model_class(model)}",
+                      "measured tokens x per-1k-token class coefficients - a yardstick, not a footprint", scope=model)
+    else:                                               # kit <= v0.4 file: one total per model
+        for row in d.get("agents", []):
+            total_tok += row.get("tokens") or 0
+            r.add("ai", "tokens_total", row.get("tokens"), "tokens", "measured", row.get("status"), src,
+                  "input+output+cache (no per-kind split in this file version)", scope=row.get("model", ""))
+    r.add("ai", "tokens_total", float(total_tok), "tokens", "measured", st, src, f"swarm exit {d.get('rc')}")
+    if d.get("total_cost_usd") is not None:
+        r.add("ai", "cost_usd", float(d["total_cost_usd"]), "USD", "measured", None, src, "CLI total_cost_usd")
+    if total_wh:
+        r.add("ai", "energy_wh", round(total_wh, 3), "Wh", "estimated", None,
+              "coefficients:inference_energy_wh_per_1k_tokens", "sum over models")
+    if d.get("duration_ms") is not None:
+        r.add("ai", "duration_s", round(d["duration_ms"] / 1000.0, 1), "s", "measured", None, src)
+    if d.get("num_turns") is not None:
+        r.add("ai", "turns", float(d["num_turns"]), "turns", "measured", None, src)
+    r.add("ai", "per_agent_tokens", kind="not_attributable", source=src,
+          detail="the CLI's modelUsage is per model and aggregates subagents; a per-agent split needs a stream-json "
+                 "capture of the run")
+
+
+def branch_diff(r):
+    br = sh("git rev-parse --abbrev-ref HEAD")
+    dflt = (sh("git symbolic-ref --short refs/remotes/origin/HEAD") or "").replace("origin/", "")
+    if not dflt:
+        dflt = next((b for b in ("main", "master") if sh(f"git rev-parse --verify -q origin/{b}")), "")
+    if not br or br == "HEAD" or not dflt or br == dflt:
+        return
+    base = sh(f"git merge-base origin/{dflt} HEAD")
+    if not base:
+        r.add("ai", "branch_lines_added", kind="not_attributable", detail=f"no merge-base with origin/{dflt} (shallow clone?)")
+        return
+    add = rem = files = 0
+    for ln in sh(f"git diff --numstat {base}..HEAD").splitlines():
+        a, b, _ = (ln.split("\t") + ["", ""])[:3]
+        files += 1
+        add += int(a) if a.isdigit() else 0
+        rem += int(b) if b.isdigit() else 0
+    src = f"git diff --numstat <merge-base with origin/{dflt}>..HEAD"
+    r.add("ai", "branch_files_changed", float(files), "files", "measured", None, src, f"branch {br}")
+    r.add("ai", "branch_lines_added", float(add), "lines", "measured", None, src)
+    r.add("ai", "branch_lines_removed", float(rem), "lines", "measured", None, src)
+
+
+# --------------------------------------------------------------------------------------------------- regressions
+LOWER_BETTER_UNITS = {"s", "core-s", "MiB", "Wh", "USD", "warnings", "errors"}
+
+
+def _direction(cat, name, unit, policy):
+    """up = higher is better, down = lower is better, None = no opinion.  Time / memory / energy / cost units decide
+    first (a flow named `make coverage` is a duration, not a coverage %), then the name regexes in coefficients."""
+    if cat == "flow" or unit in LOWER_BETTER_UNITS:
+        return "down"
+    for rx, d in policy.get("direction", []):
+        if re.search(rx, name):
+            return d
+    return None
+
+
+def regressions(con, run_id, coeff):
+    """[(category, scope, name, cur, prev, pct, unit, why)] vs the previous run on the same branch that has the same
+    metric (value non-NULL, not not_attributable).  Advisory only."""
+    pol = coeff.get("regression", {})
+    band = float(pol.get("dead_band_pct", 2.0))
+    row = con.execute("SELECT git_branch FROM runs WHERE run_id=?", (run_id,)).fetchone()
+    if not row:
+        return []
+    br = row[0]
+    prev_runs = [x[0] for x in con.execute("SELECT run_id FROM runs WHERE run_id<? AND git_branch IS ? "
+                                           "ORDER BY run_id DESC LIMIT 20", (run_id, br))]
+    if not prev_runs:
+        return []
+    out = []
+    cur = con.execute("SELECT category, scope, name, value, unit, status, kind FROM metrics WHERE run_id=?",
+                      (run_id,)).fetchall()
+    for cat, scope, name, v, unit, st, kind in cur:
+        for pr in prev_runs:
+            p = con.execute("SELECT value, status, kind FROM metrics WHERE run_id=? AND category=? AND scope=? AND name=?"
+                            " AND kind!='not_attributable' LIMIT 1", (pr, cat, scope or "", name)).fetchone()
+            if p:
+                break
+        else:
+            continue
+        pv, pst, _ = p
+        if pst == "PASS" and st == "FAIL":
+            out.append((cat, scope, name, v, pv, None, unit, "PASS -> FAIL"))
+            continue
+        if v is None or pv is None or kind == "not_attributable":
+            continue
+        d = _direction(cat, name, unit, pol)
+        if not d:
+            continue
+        timing = cat == "flow" or unit in ("s", "core-s", "MiB")
+        b = float(pol.get("time_dead_band_pct", 25.0)) if timing else band
+        if timing and abs(v - pv) < float(pol.get("time_min_delta", 2.0)):
+            continue                                     # run-to-run jitter on a short flow is not a regression
+        if pv == 0:
+            worse = (d == "down" and v > 0) or (d == "up" and v < 0)
+            pct = None
+        else:
+            pct = 100.0 * (v - pv) / abs(pv)
+            worse = (d == "down" and pct > b) or (d == "up" and pct < -b)
+        if worse:
+            out.append((cat, scope, name, v, pv, pct, unit, f"{'higher' if d == 'down' else 'lower'} is worse"))
+    return out
+
+
+# --------------------------------------------------------------------------------------------------- db
+V2_RUN_COLS = [("run_key", "TEXT"), ("trig", "TEXT"), ("runner", "TEXT"), ("runner_vcpu", "INTEGER"),
+               ("runner_ram_mb", "INTEGER"), ("collector_ver", "TEXT"), ("regressions", "INTEGER")]
+
+
+def migrate(con):
+    """Bring a v1 metrics.db to v2 in place: ADD COLUMN only, every existing row kept."""
+    have = {r[1] for r in con.execute("PRAGMA table_info(runs)")}
+    for c, t in V2_RUN_COLS:
+        if c not in have:
+            con.execute(f"ALTER TABLE runs ADD COLUMN {c} {t}")
+    if "scope" not in {r[1] for r in con.execute("PRAGMA table_info(metrics)")}:
+        con.execute("ALTER TABLE metrics ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_runs_key ON runs(run_key)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_metrics_key ON metrics(category, scope, name)")
+    con.commit()
+
+
+def open_db(path):
+    con = sqlite3.connect(path)
+    con.executescript(open(SCHEMA).read())
+    migrate(con)
+    return con
+
+
 def import_runs(con, src_db, host):
-    """Merge the runs of another metrics.db (new run ids, rows copied verbatim so kind/status are preserved).
+    """Merge the runs of another metrics.db (v1 or v2) - new run ids, rows copied verbatim so kind/status are kept.
     A run already present (same ts_utc + git_sha, any host) is skipped, so the import can be repeated."""
     n_runs = n_rows = 0
     src = sqlite3.connect(src_db)
-    for rid, ts, sha, br, dirty, h, tools, note in src.execute(
-            "SELECT run_id, ts_utc, git_sha, git_branch, git_dirty, host, tools, note FROM runs ORDER BY run_id"):
-        if con.execute("SELECT 1 FROM runs WHERE ts_utc=? AND git_sha IS ?", (ts, sha)).fetchone():
+    rcols = [r[1] for r in src.execute("PRAGMA table_info(runs)")]
+    mcols = {r[1] for r in src.execute("PRAGMA table_info(metrics)")}
+    want = ["run_id", "ts_utc", "git_sha", "git_branch", "git_dirty", "host", "tools", "note"] + [c for c, _ in V2_RUN_COLS]
+    sel = ", ".join(c if c in rcols else "NULL" for c in want)
+    for row in src.execute(f"SELECT {sel} FROM runs ORDER BY run_id"):
+        d = dict(zip(want, row))
+        if con.execute("SELECT 1 FROM runs WHERE ts_utc=? AND git_sha IS ?", (d["ts_utc"], d["git_sha"])).fetchone():
             continue
-        note2 = (note + " | " if note else "") + f"imported from {h}"
-        cur = con.execute("INSERT INTO runs (ts_utc, git_sha, git_branch, git_dirty, host, tools, note) "
-                          "VALUES (?,?,?,?,?,?,?)", (ts, sha, br, dirty, host, tools, note2))
-        rows = src.execute("SELECT category, name, value, unit, status, kind, source, detail FROM metrics "
-                           "WHERE run_id=?", (rid,)).fetchall()
-        con.executemany("INSERT INTO metrics VALUES (%d,?,?,?,?,?,?,?,?)" % cur.lastrowid, rows)
+        d["note"] = (d["note"] + " | " if d["note"] else "") + f"imported from {d['host']}"
+        d["host"] = host
+        d["trig"] = d["trig"] or "railway"
+        cols = [c for c in want if c != "run_id"]
+        cur = con.execute(f"INSERT INTO runs ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                          [d[c] for c in cols])
+        scope = "scope" if "scope" in mcols else "''"
+        rows = src.execute(f"SELECT category, name, value, unit, status, kind, source, detail, {scope} FROM metrics "
+                           "WHERE run_id=?", (d["run_id"],)).fetchall()
+        con.executemany("INSERT INTO metrics (run_id, category, name, value, unit, status, kind, source, detail, scope) "
+                        f"VALUES ({cur.lastrowid},?,?,?,?,?,?,?,?,?)", rows)
         n_runs += 1
         n_rows += len(rows)
     src.close()
@@ -587,41 +1090,30 @@ def import_dir(con, d):
     return n_runs, n_rows
 
 
-# --------------------------------------------------------------------------------------------------- init
-def init_config(prof):
-    if os.path.exists(CONFIG):
-        print(f"collect: {relpath(CONFIG)} exists; left alone")
-        return 0
-    cfg = {
-        "title": prof.get("PROJECT") or os.path.basename(ROOT),
-        "rtl": {"dir": prof.get("RTL_DIR", "rtl"), "top": prof.get("DUT_TOP", "")},
-        "auto": {"design": True, "formal": True, "junit": True, "lcov": True, "resource": True, "swarm": True},
-        "tests": [], "extract": [], "json": [], "estimates": [], "gaps": [],
-    }
-    with open(CONFIG, "w") as fh:
-        json.dump(cfg, fh, indent=2)
-        fh.write("\n")
-    print(f"collect: wrote starter {relpath(CONFIG)} (edit it; see metrics/README.md)")
-    return 0
-
-
 # --------------------------------------------------------------------------------------------------- main
 def main():
+    global QUIET
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="", help="comma/space separated root make targets to run and time first")
     ap.add_argument("--note", default="")
     ap.add_argument("--db", default=DB)
+    ap.add_argument("--run-key", default="", help="idempotency key; re-collecting the same key replaces that run")
+    ap.add_argument("--once-per-sha", action="store_true",
+                    help="do nothing if this commit + trigger is already collected and the tree is clean")
+    ap.add_argument("--trigger", default="", help="local | ci | railway | codespaces | swarm (default: detected)")
+    ap.add_argument("--no-synth", action="store_true", help="skip the yosys generic synthesis + verilator lint")
+    ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--import-dir", default="", help="merge the runs of DIR/runs/*/metrics.db (host railway/<service>)")
     ap.add_argument("--rr-run", default="", metavar="DIR", help="(re)write the 'rr' rows of the latest local run")
     ap.add_argument("--power-into-latest", action="store_true",
                     help="(re)write the 'power' rows of the latest run via the repo hook power(r, ctx)")
     ap.add_argument("--init", action="store_true", help="write a starter metrics/metrics.json (if absent)")
     a = ap.parse_args()
-    prof, cfg = profile(), load_config()
+    QUIET = a.quiet
+    prof, cfg, coeff = profile(), load_config(), load_coeff()
     if a.init:
         return init_config(prof)
-    con = sqlite3.connect(a.db)
-    con.executescript(open(SCHEMA).read())
+    con = open_db(a.db)
     if a.import_dir:
         n, rows = import_dir(con, a.import_dir)
         print(f"collect: imported {n} run(s), {rows} metric rows from {a.import_dir}")
@@ -649,40 +1141,66 @@ def main():
             return 1
         con.execute("DELETE FROM metrics WHERE run_id=? AND category='power'", (row[0],))
         r = Run(con, row[0])
-        local.power(r, Ctx(cfg, prof, []))
+        local.power(r, Ctx(cfg, prof, [], coeff))
         con.commit()
         print(f"collect: run {row[0]}: {r.n} power rows written -> {os.path.relpath(a.db, ROOT)}")
         return 0
+
+    trig = a.trigger or detect_trigger()
+    sha = sh("git rev-parse --short HEAD") or os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")[:7]
+    branch = sh("git rev-parse --abbrev-ref HEAD") or os.environ.get("RAILWAY_GIT_BRANCH", "")
     dirty = 1 if sh("git status --porcelain --untracked-files=no") else 0
-    cur = con.execute("INSERT INTO runs (ts_utc, git_sha, git_branch, git_dirty, host, tools, note) VALUES (?,?,?,?,?,?,?)",
-                      (datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                       sh("git rev-parse --short HEAD") or os.environ.get("RAILWAY_GIT_COMMIT_SHA", "")[:7],
-                       sh("git rev-parse --abbrev-ref HEAD") or os.environ.get("RAILWAY_GIT_BRANCH", ""), dirty,
-                       os.uname().nodename, json.dumps(tool_versions()), a.note))
+    if a.once_per_sha and not dirty and con.execute("SELECT 1 FROM runs WHERE git_sha=? AND trig=?",
+                                                    (sha, trig)).fetchone():
+        print(f"collect: up to date: {sha} ({trig}) already collected; nothing run")
+        return 0
+    ts = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    key = a.run_key or f"{sha}/{trig}/{os.environ.get('GITHUB_RUN_ID') or ts}"
+    old = con.execute("SELECT run_id FROM runs WHERE run_key=?", (key,)).fetchall()
+    for (rid,) in old:                                   # idempotent: same key replaces that run
+        con.execute("DELETE FROM metrics WHERE run_id=?", (rid,))
+        con.execute("DELETE FROM runs WHERE run_id=?", (rid,))
+    prev_ts = (con.execute("SELECT MAX(ts_utc) FROM runs").fetchone() or [None])[0]
+    desc, vcpu, ram, _ = runner_info()
+    cur = con.execute("INSERT INTO runs (ts_utc, git_sha, git_branch, git_dirty, host, tools, note, run_key, trig, "
+                      "runner, runner_vcpu, runner_ram_mb, collector_ver) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (ts, sha, branch, dirty, os.uname().nodename, json.dumps(tool_versions()), a.note, key, trig,
+                       desc, vcpu, ram, COLLECTOR_VERSION))
     r = Run(con, cur.lastrowid)
     flows = [f for f in re.split(r"[,\s]+", a.run) if f]
-    if flows:
-        run_flows(r, flows)
+    totals = run_flows(r, flows, trig) if flows else (0.0, 0.0, 0.0)
+    compute_totals(r, flows, totals, trig, coeff)
     if auto_on(cfg, "design"):
         design(r, cfg, prof)
     declared(r, cfg)
+    ctx = Ctx(cfg, prof, flows, coeff)
     if local and hasattr(local, "collect"):
-        local.collect(r, Ctx(cfg, prof, flows))
+        local.collect(r, ctx)
     if auto_on(cfg, "junit"):
         junit(r, cfg)
     if auto_on(cfg, "lcov"):
         lcov(r, cfg)
     if auto_on(cfg, "formal"):
         formal(r, cfg)
-    if auto_on(cfg, "resource"):
-        resource(r, cfg, prof)
+    if not a.no_synth and auto_on(cfg, "resource"):
+        synth(r, cfg, prof, coeff)
+    if not a.no_synth and auto_on(cfg, "lint"):
+        lint(r, cfg, prof)
     if local and hasattr(local, "power"):
-        local.power(r, Ctx(cfg, prof, flows))
-    if auto_on(cfg, "swarm"):
-        swarm(r)
+        local.power(r, ctx)
+    if auto_on(cfg, "swarm") and auto_on(cfg, "ai"):
+        ai(r, coeff, prev_ts)
+        branch_diff(r)
     con.commit()
+    regs = regressions(con, r.run_id, coeff)
+    con.execute("UPDATE runs SET regressions=? WHERE run_id=?", (len(regs), r.run_id))
+    con.commit()
+    for cat, scope, name, v, pv, pct, unit, why in regs:
+        print(f"collect: regression: {cat}/{scope + '/' if scope else ''}{name}: {pv} -> {v} {unit or ''}"
+              f"{f' ({pct:+.1f}%)' if pct is not None else ''} [{why}]")
     bad = con.execute("SELECT COUNT(*) FROM metrics WHERE run_id=? AND status='FAIL'", (r.run_id,)).fetchone()[0]
-    print(f"collect: run {r.run_id}: {r.n} metric rows -> {os.path.relpath(a.db, ROOT)} ({bad} FAIL)")
+    print(f"collect: run {r.run_id} ({key}): {r.n} metric rows -> {os.path.relpath(a.db, ROOT)} "
+          f"({bad} FAIL, {len(regs)} advisory regression flag(s))")
     return 1 if bad else 0
 
 
