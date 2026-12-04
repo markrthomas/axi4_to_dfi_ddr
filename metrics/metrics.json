@@ -1,0 +1,20 @@
+{
+  "title": "axi4_to_dfi_ddr",
+  "rtl": {
+    "dir": "src",
+    "top": "axi4_to_dfi_bridge"
+  },
+  "auto": {
+    "design": true,
+    "formal": true,
+    "junit": true,
+    "lcov": true,
+    "resource": true,
+    "swarm": true
+  },
+  "tests": [],
+  "extract": [],
+  "json": [],
+  "estimates": [],
+  "gaps": []
+}

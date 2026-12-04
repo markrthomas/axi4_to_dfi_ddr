@@ -36,3 +36,5 @@ syn/pnr/reports/
 syn/pnr/*/runs/
 .cache/
 dist/
+/metrics/_capture/
+/.railway-import/

@@ -52,6 +52,13 @@ Return findings as verdict + evidence (file:line / command + 3-10 line excerpt) 
 | Codespaces | open a Codespace (`.devcontainer/`), then `make swarm`, `make swarm-rr` or `make batch` | Codespaces secret `CLAUDE_CODE_OAUTH_TOKEN`; `GITHUB_TOKEN` is injected |
 | Railway | batch service built from `railway.toml` (`docker/Dockerfile.railway` = CI's public `dv-tools:tools-main` toolchain + the repo; on demand: Redeploy, or a non-docs push); swarm service: start command `docker/entrypoint.sh swarm [--task docker/rr-swarm-task.md]` | service variables `CLAUDE_CODE_OAUTH_TOKEN` (swarm only) and `GITHUB_TOKEN` (fine-grained PAT: this repo, Contents read+write) |
 
+**DV metrics + dashboard** (`metrics/`, kit-owned code; this repo's `metrics/metrics.json` says what it measures):
+`make metrics` (times `METRICS_FLOWS`, parses real artifacts into `metrics/metrics.db`), `make dashboard`
+(`metrics/dashboard.html`), `make rr-metrics RUN=..`, `make railway-import`. Every value is measured / estimated /
+not_attributable; a missing artifact is NOT_RUN, never filled in. Metrics are **not on the gate**: never add them to
+`regress`/`check`/`ci`, never make a DV env do extra work for a number. `METRICS_IMPL=repo` = the repo keeps its own
+collector. Details: `metrics/README.md`.
+
 Batch results go to the `metrics-data` branch (`runs/<UTC>-<sha>/`), never to `main`: automatically on Railway
 (when `GITHUB_TOKEN` is set), elsewhere only with `PUBLISH_METRICS=1`. Tokens live only in
 GitHub/Codespaces/Railway secret stores — never in the repo, the image, a log or a chat.
