@@ -60,6 +60,8 @@ COEFF_REPO = os.path.join(HERE, "coefficients.json")
 CAPTURE = os.path.join(HERE, "_capture")
 SKIP_DIRS = {".git", "node_modules", "obj_dir", "__pycache__", ".bazel", "bazel-out", "_capture", "target",
              ".railway-import", "build", "sim_build_x4", ".venv", "venv"}
+# lines worth echoing when a flow FAILs: tool error / failure banners and make's own "***" lines
+FAIL_LINE = re.compile(r"\bFAIL(ED|URE)?\b|\berror\b(?!s: 0)|^make(\[\d+\])?: \*\*\*|\bTIMEOUT\b|Traceback", re.I)
 FLOW_TIMEOUT = int(os.environ.get("METRICS_FLOW_TIMEOUT", "2700"))   # seconds per flow (default 45 min)
 QUIET = False
 
@@ -629,6 +631,11 @@ def run_flows(r, flows, trig, cfg=None, make_args=()):
         scan_flow_log(r, f, lp)
         banners(r, cfg, f, text, st, relpath(lp))
         log(f"make {f}: {st}{' (TIMEOUT)' if timed_out else ''} in {dt:.1f} s, {core:.1f} core-s, peak {rss:.0f} MiB")
+        if st == "FAIL":                                # say why, without making the user dig for the log
+            hits = [ln.strip() for ln in text.splitlines() if FAIL_LINE.search(ln)]
+            for ln in (hits[-6:] or [why or f"exit code {rc}"]):
+                log(f"  {ln[:200]}")
+            log(f"  full output: {os.path.relpath(lp, ROOT)}")
     return tot_wall, tot_core, peak
 
 

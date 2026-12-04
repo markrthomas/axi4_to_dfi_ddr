@@ -4,7 +4,10 @@
 # Documentation details: doc/Makefile
 
 VERILATOR ?= verilator
-VERILATOR_ROOT := $(shell v=$$(command -v verilator 2>/dev/null); [ -n "$$v" ] && realpath "$$(dirname "$$v")/../share/verilator")
+# Asked from the verilator binary itself (`--getenv`), not guessed as <bin>/../share/verilator: the guess
+# broke for a symlinked binary and for an in-tree build (~/verilator).  `env -u` keeps a stale exported
+# VERILATOR_ROOT (e.g. from oss-cad-suite's environment) from leaking in.
+VERILATOR_ROOT := $(shell env -u VERILATOR_ROOT verilator --getenv VERILATOR_ROOT 2>/dev/null)
 VERILATOR_INC  := $(VERILATOR_ROOT)/include
 VERILATOR_CPP  := $(VERILATOR_INC)/verilated.cpp $(VERILATOR_INC)/verilated_cov.cpp \
                   $(VERILATOR_INC)/verilated_threads.cpp

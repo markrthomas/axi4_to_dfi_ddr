@@ -429,8 +429,9 @@ def main():
     coeff = collect.load_coeff()
     con = collect.open_db(a.db)                  # also migrates a v1 database in place (rows kept)
     q = "SELECT run_id, ts_utc, git_sha, git_branch, git_dirty, host, tools, note FROM runs "
-    last = con.execute(q + "WHERE host IS NULL OR host NOT LIKE 'railway/%' ORDER BY run_id DESC LIMIT 1").fetchone() or \
-        con.execute(q + "ORDER BY run_id DESC LIMIT 1").fetchone()
+    # headline = the newest run by its own timestamp, wherever it ran (local, CI, Railway import): an imported
+    # Railway run gets a new run_id when it is merged, so run_id order is import order, not run order
+    last = con.execute(q + "ORDER BY ts_utc DESC, run_id DESC LIMIT 1").fetchone()
     if not last:
         print("dashboard: no runs in the database")
         return 1
