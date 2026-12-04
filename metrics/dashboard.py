@@ -56,7 +56,7 @@ DEFAULT_KPIS = {
                 ("compute", "cpu_energy_wh"), ("compute", "ci_cost_usd")],
     "ai": [("ai", "tokens_total"), ("ai", "cost_usd"), ("ai", "energy_wh"), ("ai", "duration_s")],
 }
-MAX_KPIS = 9
+MAX_KPIS = 12
 CSS = """
 :root { color-scheme: light; --bg:#ffffff; --card:#f7f7f7; --line:#e3e3e3; --grid:#ececec;
   --text-primary:#191919; --text-secondary:#666666;
@@ -400,6 +400,11 @@ def main():
     title = cfg.get("title_html") or esc(cfg.get("title") or os.path.basename(ROOT))
     runs = con.execute("SELECT run_id, ts_utc FROM runs WHERE git_branch IS ? AND run_id<=? ORDER BY run_id DESC LIMIT ?",
                        (br, rid, a.runs)).fetchall()[::-1]
+    scope_txt = "on this branch"
+    if len(runs) < 2:                            # a new branch: trend over every run rather than an isolated point
+        runs = con.execute("SELECT run_id, ts_utc FROM runs WHERE run_id<=? ORDER BY run_id DESC LIMIT ?",
+                           (rid, a.runs)).fetchall()[::-1]
+        scope_txt = "(all branches: fewer than 2 on this one)"
     prev = prev_map(con, rid, br)
     regs = collect.regressions(con, rid, coeff)
     regkeys = {(c, s or "", n) for c, s, n, *_ in regs}
@@ -420,7 +425,7 @@ def main():
                 ("run", f"#{rid}"), ("commit", f"<code>{esc(sha or '?')}</code>{' (dirty)' if dirty else ''}"),
                 ("branch", esc(br or "?")), ("when", esc(ts)), ("trigger", esc((ext or [None])[0] or "local")),
                 ("runner", esc(f"{ext[1]}, {ext[2]} vCPU, {ext[3]} MiB" if ext and ext[1] else host or "?")),
-                ("collector", esc((ext and ext[4]) or "1.x")), ("history", f"{len(runs)} run(s) on this branch")]) + "</div>",
+                ("collector", esc((ext and ext[4]) or "1.x")), ("history", f"{len(runs)} run(s) {scope_txt}")]) + "</div>",
             ("<div class='meta'>" + "".join(f"<span>{esc(k)} <code>{esc(v)}</code></span>" for k, v in tools.items())
              + "</div>") if tools else "",
             f"<div class='meta'>{esc(note)}</div>" if note else "",
