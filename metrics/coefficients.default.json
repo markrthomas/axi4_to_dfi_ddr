@@ -1,0 +1,79 @@
+{
+  "_README": [
+    "Coefficients for every MODELED (kind='estimated') number the kit collector writes.  Nothing here is a",
+    "measurement.  [swarm-kit: shared file]  A repo overrides any key in its own metrics/coefficients.json (deep",
+    "merge, repo wins); change a number there, not here, unless it should change for every repo.",
+    "Every estimated row cites the key it used (source = 'coefficients:<key>'), so a stale figure is traceable.",
+    "Provenance and verified_on are kept per block (adapted from axi-on-ucie-to-mem metrics/coefficients.json)."
+  ],
+  "schema_version": 2,
+
+  "gate_equivalents": {
+    "_note": "NAND2-equivalent weight per yosys generic (techmapped, no liberty) cell type; trend only.",
+    "verified_on": "2026-12-03",
+    "weights": {
+      "$_NOT_": 0.5, "$_BUF_": 0.5, "$_AND_": 1.33, "$_NAND_": 1.0, "$_OR_": 1.33, "$_NOR_": 1.0,
+      "$_XOR_": 2.33, "$_XNOR_": 2.33, "$_ANDNOT_": 1.33, "$_ORNOT_": 1.33, "$_MUX_": 2.33,
+      "$_NMUX_": 2.33, "$_AOI3_": 1.33, "$_OAI3_": 1.33, "$_AOI4_": 1.67, "$_OAI4_": 1.67,
+      "dff": 4.67, "latch": 3.0
+    },
+    "default": 1.0
+  },
+
+  "fmax_estimate": {
+    "_note": [
+      "Fmax ~ 1 / (comb_path_levels x ns_per_level + clk_overhead_ns).  comb_path_levels is MEASURED (yosys `ltp",
+      "-noff` on the flattened generic netlist); the per-level delay is a generic mid-node figure.  No liberty",
+      "timing exists in this flow, so this is a trend line, never a sign-off number."
+    ],
+    "verified_on": "2026-12-03",
+    "ns_per_level": 0.065,
+    "clk_overhead_ns": 0.12
+  },
+
+  "cpu_energy": {
+    "_note": "core_seconds x watts_per_core x pue.  An amortized shared-cloud vCPU figure, not a measured TDP.",
+    "verified_on": "2026-12-03",
+    "watts_per_core": 6.5,
+    "pue": 1.15
+  },
+
+  "ci_compute_cost_usd_per_core_hour": {
+    "_note": "List-price order of magnitude per vCPU-hour by trigger; local = 0 (owned hardware).",
+    "verified_on": "2026-12-03",
+    "ci": 0.24, "swarm": 0.24, "codespaces": 0.09, "railway": 0.0556, "local": 0.0
+  },
+
+  "inference_energy_wh_per_1k_tokens": {
+    "_note": [
+      "Order-of-magnitude datacentre energy per 1000 tokens by model class (PUE folded in).  Derived from public",
+      "per-query estimates (Google 2025 ~0.24 Wh/prompt; Epoch AI 2025 ~0.3 Wh/query; Luccioni et al. FAccT 2024)",
+      "divided by typical response length and scaled by class.  A consistent yardstick for trends, not a footprint."
+    ],
+    "verified_on": "2026-08-26",
+    "classes": {
+      "opus":   {"output": 0.90, "input": 0.090, "cache_read": 0.009, "cache_creation": 0.090},
+      "sonnet": {"output": 0.30, "input": 0.030, "cache_read": 0.003, "cache_creation": 0.030},
+      "haiku":  {"output": 0.08, "input": 0.008, "cache_read": 0.001, "cache_creation": 0.008},
+      "other":  {"output": 0.30, "input": 0.030, "cache_read": 0.003, "cache_creation": 0.030}
+    }
+  },
+
+  "regression": {
+    "_note": [
+      "Advisory flags vs the previous run on the same branch that measured the same metric.  A flag never changes",
+      "an exit code.  direction: up = higher is better, down = lower is better; first matching regex wins.",
+      "A PASS -> FAIL status change is always a regression."
+    ],
+    "dead_band_pct": 2.0,
+    "time_dead_band_pct": 25.0,
+    "time_min_delta": 2.0,
+    "_time_note": "durations (s, core-s) and memory (MiB) jitter run to run: flagged only past 25% AND 2 units",
+    "direction": [
+      ["(^|_)(pct|pass_rate)$|coverage|_pass$|jobs_pass|bins_hit", "up"],
+      ["fmax", "up"],
+      ["wall_s|core_s|peak_rss|warnings|errors|_fail$|unique_failure|cost|energy|tokens", "down"],
+      ["^(cells|flops|gate_equivalents|memory_bits|comb_path_levels)$", "down"]
+    ]
+  }
+}

@@ -1,76 +1,187 @@
 <!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>axi4_to_dfi_ddr DV metrics</title><style>
-:root { --bg:#ffffff; --fg:#1d2127; --muted:#5b6470; --line:#dfe3e8; --card:#f6f8fa;
-        --ok:#1a7f37; --bad:#cf222e; --na:#6e7781; --meas:#0969da; --est:#9a6700; }
-@media (prefers-color-scheme: dark) {
-  :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8d96a0; --line:#30363d; --card:#161b22;
-          --ok:#3fb950; --bad:#f85149; --na:#8d96a0; --meas:#58a6ff; --est:#d29922; } }
+:root { color-scheme: light; --bg:#ffffff; --card:#f7f7f7; --line:#e3e3e3; --grid:#ececec;
+  --text-primary:#191919; --text-secondary:#666666;
+  --series-1:#257de0; --series-2:#f47230; --neutral:#a3a3a3;
+  --good:#0aac23; --critical:#dc3c3d; --warning:#fbb315; --est-text:#8a5a00; --meas-text:#1b64be; }
+@media (prefers-color-scheme: dark) { :root { color-scheme: dark; --bg:#121212; --card:#191919; --line:#2e2e2e;
+  --grid:#262626; --text-primary:#efefef; --text-secondary:#9c9c9c; --series-1:#338ced; --series-2:#e76624;
+  --neutral:#6b6b6b; --est-text:#f2b84b; --meas-text:#84b9f3; } }
 * { box-sizing:border-box; }
-body { margin:0; background:var(--bg); color:var(--fg);
-       font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
-main { max-width:1100px; margin:0 auto; padding:24px 16px 48px; }
-h1 { font-size:22px; margin:0 0 4px; } h2 { font-size:16px; margin:28px 0 8px; }
-.meta { color:var(--muted); margin-bottom:8px; }
+body { margin:0; background:var(--bg); color:var(--text-primary);
+       font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif; }
+main { max-width:1180px; margin:0 auto; padding:24px 16px 56px; }
+h1 { font-size:22px; margin:0 0 6px; } h2 { font-size:18px; margin:34px 0 4px; } h3 { font-size:14px; margin:18px 0 6px; }
+.sub { color:var(--text-secondary); margin:0 0 10px; }
+.meta { display:flex; flex-wrap:wrap; gap:6px 18px; color:var(--text-secondary); font-size:13px; margin:6px 0; }
+.meta b { color:var(--text-primary); font-weight:600; }
+code { font-size:12px; }
+.badge { display:inline-block; padding:0 7px; border-radius:9px; font-size:11px; border:1px solid currentColor; white-space:nowrap; }
+.k-measured { color:var(--meas-text); } .k-estimated { color:var(--est-text); } .k-not_attributable { color:var(--text-secondary); }
+.st { font-weight:600; white-space:nowrap; } .st::before { margin-right:3px; }
+.s-PASS { color:var(--good); } .s-PASS::before { content:"\2714"; }
+.s-FAIL { color:var(--critical); } .s-FAIL::before { content:"\2716"; }
+.s-NOT_RUN, .s-SKIP { color:var(--text-secondary); font-weight:400; } .s-NOT_RUN::before { content:"\2013"; }
+.banner { border:1px solid var(--line); border-left:4px solid var(--good); background:var(--card); padding:10px 14px;
+          border-radius:6px; margin:14px 0; }
+.banner.bad { border-left-color:var(--critical); } .banner ul { margin:6px 0 0 18px; padding:0; }
+.tiles { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0; }
+.tile { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; min-width:118px; }
+.tile .v { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; } .tile .l { color:var(--text-secondary); font-size:12px; }
+.cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin:10px 0 6px; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px 6px; }
+.card .top { display:flex; justify-content:space-between; gap:8px; align-items:baseline; }
+.card .n { color:var(--text-secondary); font-size:12px; overflow-wrap:anywhere; }
+.card .v { font-size:22px; font-weight:600; font-variant-numeric:tabular-nums; margin-top:2px; }
+.card .d { color:var(--text-secondary); font-size:12px; } .card .d.worse { color:var(--critical); font-weight:600; }
+svg.spark { display:block; width:100%; height:46px; margin-top:4px; overflow:visible; }
+svg.spark .ln { fill:none; stroke:var(--series-1); stroke-width:2; stroke-linejoin:round; stroke-linecap:round; }
+svg.spark .ln.est { stroke:var(--series-2); stroke-dasharray:5 3; }
+svg.spark .pt { fill:var(--series-1); stroke:var(--card); stroke-width:2; } svg.spark .pt.est { fill:var(--series-2); }
+svg.spark .base { stroke:var(--grid); stroke-width:1; } svg.spark .hit { fill:transparent; }
 .wrap { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; background:var(--card); border:1px solid var(--line); }
-th,td { text-align:left; padding:6px 10px; border-bottom:1px solid var(--line); vertical-align:top; }
-th { font-weight:600; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.03em; }
+th,td { text-align:left; padding:5px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+th { font-weight:600; color:var(--text-secondary); font-size:11px; text-transform:uppercase; letter-spacing:.03em; }
+th.sort { cursor:pointer; user-select:none; } th.sort::after { content:" \2195"; opacity:.5; }
 td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
-td.detail { color:var(--muted); font-size:12px; }
-.badge { display:inline-block; padding:1px 7px; border-radius:10px; font-size:11px; border:1px solid currentColor; white-space:nowrap; }
-.k-measured { color:var(--meas); } .k-estimated { color:var(--est); } .k-not_attributable { color:var(--na); }
-.s-PASS { color:var(--ok); font-weight:600; } .s-FAIL { color:var(--bad); font-weight:600; }
-.s-NOT_RUN, .s-SKIP { color:var(--na); }
-.note { color:var(--muted); font-size:12px; margin-top:6px; }
-.tiles { display:flex; flex-wrap:wrap; gap:10px; margin:12px 0 4px; }
-.tile { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 14px; min-width:120px; }
-.tile .v { font-size:20px; font-weight:600; font-variant-numeric:tabular-nums; } .tile .l { color:var(--muted); font-size:12px; }
-svg.trend { width:100%; height:120px; background:var(--card); border:1px solid var(--line); }
-svg.trend .ok { fill:var(--ok); } svg.trend .bad { fill:var(--bad); } svg.trend .na { fill:var(--na); opacity:.45; }
-svg.trend .cov { stroke:var(--meas); fill:none; stroke-width:2; } svg.trend text { fill:var(--muted); font-size:10px; }
-code { font-size:12px; }
+td.detail { color:var(--text-secondary); font-size:12px; max-width:520px; }
+td.worse { color:var(--critical); font-weight:600; }
+body.hide-na tr.na { display:none; }
+.controls { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; margin:8px 0; font-size:13px; color:var(--text-secondary); }
+.controls input[type=search], .controls select { font:inherit; padding:3px 6px; background:var(--bg); color:var(--text-primary);
+  border:1px solid var(--line); border-radius:4px; }
+svg.trend { width:100%; height:150px; display:block; }
+svg.trend .p { fill:var(--good); } svg.trend .f { fill:var(--critical); } svg.trend .n { fill:var(--neutral); }
+svg.trend text { fill:var(--text-secondary); font-size:10px; } svg.trend .ax { stroke:var(--grid); }
+.legend { display:flex; gap:14px; font-size:12px; color:var(--text-secondary); margin:4px 0; }
+.legend i { display:inline-block; width:10px; height:10px; border-radius:2px; margin-right:4px; vertical-align:-1px; }
+#tip { position:fixed; pointer-events:none; background:var(--text-primary); color:var(--bg); font-size:12px; padding:4px 8px;
+       border-radius:4px; display:none; z-index:9; max-width:320px; }
 </style></head><body><main><h1>axi4_to_dfi_ddr &mdash; DV metrics</h1>
-<div class='meta'>Latest run 1 &middot; 2026-12-03T23:31:18Z &middot; <code>f8475b2</code> on swarm/2026-12-03-kit-metrics (uncommitted changes) &middot; host vm &middot; baseline: source counts only - no flows run (collected without EDA tools; run make metrics for a real run)</div>
-<div class='meta'>Tools: iverilog <code>not found</code> &middot; verilator <code>not found</code> &middot; yosys <code>not found</code> &middot; sby <code>not found</code> &middot; python <code>Python 3.13.18</code> &middot; cocotb <code>not found</code></div>
-<p class='note'><span class='badge k-measured'>measured</span> read from an artifact of this run &nbsp; <span class='badge k-estimated'>estimated</span> computed from design parameters or a pre-synthesis elaboration &nbsp; <span class='badge k-not_attributable'>not attributable</span> no data source; the gap is recorded instead of a number.</p>
-<div class='tiles'><div class='tile'><div class='v'><span class='s-PASS'>0</span></div><div class='l'>PASS rows</div></div><div class='tile'><div class='v'><span class='s-FAIL'>0</span></div><div class='l'>FAIL rows</div></div><div class='tile'><div class='v'>5</div><div class='l'>Not run</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flows PASS</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flow wall time</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Headline coverage</div></div></div>
-<h2>Trend</h2>
-<p class='note'>The trend appears after the second run.</p>
-<h2>Flows (wall clock)</h2>
-<p class='note'>No rows for this run.</p>
-<h2>Tests</h2>
-<p class='note'>No rows for this run.</p>
-<h2>Coverage</h2>
-<p class='note'>No rows for this run.</p>
-<h2>Formal (SymbiYosys)</h2>
-<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
-<tr><td><code>async_fifo.bmc</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_bmc/status<br>no status file (formal not run)</td></tr>
-<tr><td><code>async_fifo.cover</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_cover/status<br>no status file (formal not run)</td></tr>
-<tr><td><code>async_fifo_dual_clock</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_dual_clock/status<br>no status file (formal not run)</td></tr>
-</table></div>
-<h2>Design &amp; verification collateral (static counts)</h2>
-<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
-<tr><td><code>rtl_files</code></td><td class='num'>12 files</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>.v</td></tr>
-<tr><td><code>rtl_lines</code></td><td class='num'>4,224 lines</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>non-blank, non-comment source lines</td></tr>
-<tr><td><code>rtl_modules</code></td><td class='num'>19 modules</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>`module` (HDL) / `class` (Scala) declarations</td></tr>
-<tr><td><code>sva_assert</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>sva_assume</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>sva_cover</code></td><td class='num'>0 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>immediate_assert</code></td><td class='num'>15 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>immediate_assume</code></td><td class='num'>24 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>immediate_cover</code></td><td class='num'>4 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-<tr><td><code>covergroups</code></td><td class='num'>2 count</td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
-</table></div>
-<h2>Resource (pre-synthesis estimate)</h2>
-<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
-<tr><td><code>flop_bits</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>yosys not on PATH</td></tr>
-</table></div>
-<h2>Agent swarm (agent x model)</h2>
-<div class='wrap'><table><tr><th>Metric</th><th>Value</th><th>Status</th><th>Kind</th><th>Source / detail</th></tr>
-<tr><td><code>agent_x_model</code></td><td class='num'>&mdash;</td><td><span class='s-NOT_RUN'>NOT_RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no swarm run recorded (docker/last-run-metrics.json absent)</td></tr>
-</table></div>
-<h2>Railway runs (batch job)</h2>
-<p class='note'>No Railway runs imported yet: the batch job publishes to the <code>metrics-data</code> branch; import with <code>make railway-import</code>.</p>
-<h2>Run history</h2>
-<div class='wrap'><table><tr><th>Run</th><th>UTC</th><th>Host</th><th>Commit</th><th>PASS</th><th>FAIL</th><th>Not run</th><th>Coverage %</th><th>Note</th></tr>
-<tr><td>1</td><td>2026-12-03T23:31:18Z</td><td>vm</td><td><code>f8475b2</code> swarm/2026-12-03-kit-metrics (dirty)</td><td class='num s-PASS'>0</td><td class='num s-FAIL'>0</td><td class='num'>5</td><td class='num'>&mdash;</td><td class='detail'>baseline: source counts only - no flows run (collected without EDA tools; run make metrics for a real run)</td></tr>
-</table></div></main></body></html>
+<p class='sub'>Design, verification, compute and AI numbers per run.  Self-contained: CSS, SVG and script are inline; nothing is fetched.  Generated by <code>metrics/dashboard.py</code> (dv-swarm-kit) from <code>metrics/metrics.db</code>.  Not on the gate.</p>
+<div class='meta'><span>run <b>#2</b></span><span>commit <b><code>9ce0537</code> (dirty)</b></span><span>branch <b>swarm/2026-12-03-metrics-v2</b></span><span>when <b>2026-12-04T01:42:36Z</b></span><span>trigger <b>local</b></span><span>runner <b>Linux 6.18.44-fc-v1252 x86_64, 2 vCPU, 8023 MiB</b></span><span>collector <b>2.0</b></span><span>history <b>1 run(s) on this branch</b></span></div>
+<div class='meta'><span>iverilog <code>Icarus Verilog version 12.0 (stable) ()</code></span><span>verilator <code>Verilator 5.020 2024-01-01 rev (Debian 5.020-1)</code></span><span>yosys <code>Yosys 0.33 (git sha1 2584903a060)</code></span><span>sby <code>not found</code></span><span>python <code>Python 3.13.18</code></span><span>cocotb <code>1.9.2</code></span></div>
+<div class='meta'>v2 baseline (kit v0.5.0): static source counts + out-of-gate yosys generic synth / verilator lint; no flows run (cloud session without the repo&#x27;s full toolchain)</div>
+<div class='controls'><span class='badge k-measured'>measured</span> read from a real artifact of the run <span class='badge k-estimated'>estimated</span> modeled from measured inputs &times; a documented coefficient (<code>metrics/coefficients*.json</code>) <span class='badge k-not_attributable'>not attributable</span> no data source &mdash; the reason is recorded, never a number<label><input type='checkbox' id='na' checked> show not-attributable rows</label></div>
+<div class='banner'><b>No regressions</b> vs the previous run on <code>swarm/2026-12-03-metrics-v2</code> (dead band 2.0%).</div>
+<div class='tiles'><div class='tile'><div class='v'><span class='st s-PASS'>0</span></div><div class='l'>PASS rows</div></div><div class='tile'><div class='v'>0</div><div class='l'>FAIL rows</div></div><div class='tile'><div class='v'>5</div><div class='l'>Not run</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flows PASS</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Flow wall time</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Headline coverage</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Formal jobs PASS</div></div><div class='tile'><div class='v'>&mdash;</div><div class='l'>Swarm tokens</div></div></div>
+<div class='meta'><a href='#verif'>Verification</a> &middot; <a href='#design'>Design / RTL</a> &middot; <a href='#compute'>CI / compute</a> &middot; <a href='#ai'>AI / swarm</a> &middot; <a href='#trend'>Trend</a> &middot; <a href='#history'>History</a></div>
+<h2 id='verif'>Verification</h2><p class='sub'>What ran and how it did: flows, tests, coverage, formal, random regression.  A missing artifact is NOT_RUN.</p>
+<div class='cards'>
+<div class='card'><div class='top'><span class='n'>jobs_pass</span><span class='badge k-measured'>measured</span></div><div class='v'>0 jobs</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+</div>
+<h3>Formal (SymbiYosys)</h3>
+<div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
+<tr class='na'><td>&mdash;</td><td><code>async_fifo.bmc</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_bmc/status<br>no status file (formal not run)</td></tr>
+<tr class='na'><td>&mdash;</td><td><code>async_fifo.cover</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_cover/status<br>no status file (formal not run)</td></tr>
+<tr class='na'><td>&mdash;</td><td><code>async_fifo_dual_clock</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>verification/formal/async_fifo_dual_clock/status<br>no status file (formal not run)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>jobs_total</code></td><td class='num'>3 jobs</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>2 .sby file(s)<br>per [tasks] entry</td></tr>
+<tr class=''><td>&mdash;</td><td><code>jobs_run</code></td><td class='num'>0 jobs</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>status files present</td></tr>
+<tr class=''><td>&mdash;</td><td><code>jobs_pass</code></td><td class='num'>0 jobs</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>status files present<br>0/0 run job(s) PASS</td></tr>
+</tbody></table></div>
+<h2 id='design'>Design / RTL</h2><p class='sub'>Size and shape of the RTL.  Cell / gate counts come from an out-of-gate yosys generic synthesis without a liberty file: their value is the trend, not the absolute number.</p>
+<div class='cards'>
+<div class='card'><div class='top'><span class='n'>rtl_lines</span><span class='badge k-measured'>measured</span></div><div class='v'>1,546 lines</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>rtl_modules</span><span class='badge k-measured'>measured</span></div><div class='v'>6 modules</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>sva_assert</span><span class='badge k-measured'>measured</span></div><div class='v'>0 count</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>immediate_assert</span><span class='badge k-measured'>measured</span></div><div class='v'>15 count</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>covergroups</span><span class='badge k-measured'>measured</span></div><div class='v'>2 count</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>lint_warnings</span><span class='badge k-measured'>measured</span></div><div class='v'>33 warnings</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>cells</span><span class='badge k-estimated'>estimated</span></div><div class='v'>13.5k cells</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>flops</span><span class='badge k-measured'>measured</span></div><div class='v'>2,925 flops</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+<div class='card'><div class='top'><span class='n'>gate_equivalents</span><span class='badge k-estimated'>estimated</span></div><div class='v'>29.8k GE</div><div class='d'>first value</div><svg class='spark' viewBox='0 0 240 46'><line class='base' x1='0' y1='40' x2='240' y2='40'/><text x='0' y='28' fill='currentColor' font-size='11' opacity='.6'>trend after a second run</text></svg></div>
+</div>
+<h3>Source &amp; verification collateral</h3>
+<div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
+<tr class=''><td>&mdash;</td><td><code>rtl_files</code></td><td class='num'>5 files</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>.v</td></tr>
+<tr class=''><td>&mdash;</td><td><code>rtl_lines</code></td><td class='num'>1,546 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>non-blank, non-comment source lines</td></tr>
+<tr class=''><td>&mdash;</td><td><code>rtl_modules</code></td><td class='num'>6 modules</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/<br>`module` declarations (Scala: classes extending a Chisel Module)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>sva_assert</code></td><td class='num'>0 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>sva_assume</code></td><td class='num'>0 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>sva_cover</code></td><td class='num'>0 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>immediate_assert</code></td><td class='num'>15 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>immediate_assume</code></td><td class='num'>24 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>immediate_cover</code></td><td class='num'>4 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>covergroups</code></td><td class='num'>2 count</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>47 HDL files<br>occurrences in source (static count, not a hit count)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>lint_warnings</code></td><td class='num'>33 warnings</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>verilator --lint-only -Wall (out-of-gate re-run, all warnings on)<br>the repo&#x27;s own lint may waive some</td></tr>
+<tr class=''><td>&mdash;</td><td><code>lint_errors</code></td><td class='num'>0 errors</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>verilator --lint-only -Wall (out-of-gate re-run, all warnings on)</td></tr>
+<tr class=''><td>async_fifo_gray</td><td><code>rtl_lines</code></td><td class='num'>102 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/cdc_fifo_lib.v<br>module body</td></tr>
+<tr class=''><td>axi4_bridge_frontend</td><td><code>rtl_lines</code></td><td class='num'>370 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/axi4_bridge_frontend.v<br>module body</td></tr>
+<tr class=''><td>axi4_to_dfi_bridge</td><td><code>rtl_lines</code></td><td class='num'>349 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/axi4_to_dfi_bridge.v<br>module body</td></tr>
+<tr class=''><td>cdc_sync</td><td><code>rtl_lines</code></td><td class='num'>19 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/cdc_fifo_lib.v<br>module body</td></tr>
+<tr class=''><td>dfi_adapter</td><td><code>rtl_lines</code></td><td class='num'>170 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/dfi_adapter.v<br>module body</td></tr>
+<tr class=''><td>mc_dfi_scheduler</td><td><code>rtl_lines</code></td><td class='num'>531 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>src/mc_dfi_scheduler.v<br>module body</td></tr>
+</tbody></table></div>
+<h3>Generic synthesis (no liberty)</h3>
+<div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
+<tr class=''><td>&mdash;</td><td><code>cells</code></td><td class='num'>13.5k cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge<br>generic gate-level cells, flattened (6 s); no liberty, so a trend number</td></tr>
+<tr class=''><td>&mdash;</td><td><code>flops</code></td><td class='num'>2,925 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge<br>1-bit $_DFF* cells after techmap</td></tr>
+<tr class=''><td>&mdash;</td><td><code>memory_bits</code></td><td class='num'>0 bits</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge<br>$mem_v2 arrays kept unmapped (memory -nomap): WIDTH x SIZE</td></tr>
+<tr class=''><td>&mdash;</td><td><code>gate_equivalents</code></td><td class='num'>29.8k GE</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>coefficients:gate_equivalents<br>generic cells x NAND2-equivalent weights; 0 cell(s) at the default weight</td></tr>
+<tr class=''><td>&mdash;</td><td><code>comb_path_levels</code></td><td class='num'>41 levels</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys ltp -noff (flattened)<br>longest topological path through generic cells, flops cut</td></tr>
+<tr class=''><td>&mdash;</td><td><code>fmax_mhz</code></td><td class='num'>359.1 MHz</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>coefficients:fmax_estimate<br>1 / (41 levels x 0.065 ns + 0.12 ns); no liberty timing - trend only, never sign-off</td></tr>
+<tr class=''><td>$paramod$385ccf40d16e7b611f5c4c4daa8d082249d5fc2emc_dfi_scheduler</td><td><code>cells</code></td><td class='num'>2,761 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$385ccf40d16e7b611f5c4c4daa8d082249d5fc2emc_dfi_scheduler</td><td><code>flops</code></td><td class='num'>657 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$4576f0250ab99158ab63248bb3885ab183e3fa79axi4_bridge_frontend</td><td><code>cells</code></td><td class='num'>1,417 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$4576f0250ab99158ab63248bb3885ab183e3fa79axi4_bridge_frontend</td><td><code>flops</code></td><td class='num'>194 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$aadd35c6cb0043a0674e70d994893d2559637768dfi_adapter</td><td><code>cells</code></td><td class='num'>1 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$aadd35c6cb0043a0674e70d994893d2559637768dfi_adapter</td><td><code>flops</code></td><td class='num'>0 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$b326832ab7538892d4d4bb51457d358ac7b8730basync_fifo_gray</td><td><code>cells</code></td><td class='num'>2,949 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$b326832ab7538892d4d4bb51457d358ac7b8730basync_fifo_gray</td><td><code>flops</code></td><td class='num'>645 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$b34f72cc7979fbb056f6ba5a15366349495ea98casync_fifo_gray</td><td><code>cells</code></td><td class='num'>309 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$b34f72cc7979fbb056f6ba5a15366349495ea98casync_fifo_gray</td><td><code>flops</code></td><td class='num'>51 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$f85c6a40ff50aac0077e170d3a8e466a8e2e7ebeasync_fifo_gray</td><td><code>cells</code></td><td class='num'>4,511 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$f85c6a40ff50aac0077e170d3a8e466a8e2e7ebeasync_fifo_gray</td><td><code>flops</code></td><td class='num'>996 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$fe425d3c691cd9b8e7409ad2a824f2afe1adf326async_fifo_gray</td><td><code>cells</code></td><td class='num'>1,911 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>$paramod$fe425d3c691cd9b8e7409ad2a824f2afe1adf326async_fifo_gray</td><td><code>flops</code></td><td class='num'>411 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>axi4_to_dfi_bridge</td><td><code>cells</code></td><td class='num'>2 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 1 instance(s)</td></tr>
+<tr class=''><td>axi4_to_dfi_bridge</td><td><code>flops</code></td><td class='num'>0 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 1 instance(s)</td></tr>
+<tr class=''><td>cdc_syncWIDTH=s32&#x27;00000000000000000000000000000001</td><td><code>cells</code></td><td class='num'>2 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>cdc_syncWIDTH=s32&#x27;00000000000000000000000000000001</td><td><code>flops</code></td><td class='num'>2 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>cdc_syncWIDTH=s32&#x27;00000000000000000000000000000100</td><td><code>cells</code></td><td class='num'>8 cells</td><td class='num'></td><td></td><td><span class='badge k-estimated'>estimated</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+<tr class=''><td>cdc_syncWIDTH=s32&#x27;00000000000000000000000000000100</td><td><code>flops</code></td><td class='num'>8 flops</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>yosys verilog generic synth (proc/opt/memory -nomap/techmap, no liberty), top=axi4_to_dfi_bridge (hierarchical)<br>per module definition (own cells only, submodules excluded); 0 instance(s)</td></tr>
+</tbody></table></div>
+<h2 id='compute'>CI / compute</h2><p class='sub'>Measured from outside each flow (rusage of the make process tree); energy and cost are modeled from the measured core-seconds.</p>
+<h3>Compute</h3>
+<div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
+<tr class=''><td>&mdash;</td><td><code>runner_vcpu</code></td><td class='num'>2 vCPU</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>runner<br>os.cpu_count() + /proc/meminfo</td></tr>
+<tr class=''><td>&mdash;</td><td><code>runner_ram_mb</code></td><td class='num'>8,023 MiB</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>runner<br>os.cpu_count() + /proc/meminfo</td></tr>
+<tr class='na'><td>&mdash;</td><td><code>wall_s</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no flows run by this collection (collect.py without --run): nothing was timed</td></tr>
+</tbody></table></div>
+<h2 id='ai'>AI / swarm</h2><p class='sub'>The last swarm run's CLI-reported usage, per model; energy is modeled from tokens.</p>
+<h3>AI usage</h3>
+<div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
+<tr class='na'><td>&mdash;</td><td><code>tokens_total</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no swarm run recorded (docker/last-run-metrics.json absent)</td></tr>
+<tr class=''><td>&mdash;</td><td><code>branch_files_changed</code></td><td class='num'>0 files</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>git diff --numstat &lt;merge-base with origin/main&gt;..HEAD<br>branch swarm/2026-12-03-metrics-v2</td></tr>
+<tr class=''><td>&mdash;</td><td><code>branch_lines_added</code></td><td class='num'>0 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>git diff --numstat &lt;merge-base with origin/main&gt;..HEAD</td></tr>
+<tr class=''><td>&mdash;</td><td><code>branch_lines_removed</code></td><td class='num'>0 lines</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>git diff --numstat &lt;merge-base with origin/main&gt;..HEAD</td></tr>
+</tbody></table></div>
+<h2 id='trend'>Status trend</h2>
+<div class='legend'><span><i style='background:var(--good)'></i>PASS rows</span><span><i style='background:var(--critical)'></i>FAIL rows</span><span><i style='background:var(--neutral)'></i>not run</span><span>x: run id</span></div><svg class='trend' viewBox='0 0 1000 150' preserveAspectRatio='none' role='img'><line class='ax' x1='34.0' y1='132.0' x2='1000.0' y2='132.0'/><text x='30.0' y='132.0' text-anchor='end'>0</text><text x='30.0' y='12' text-anchor='end'>5</text><line class='ax' x1='34.0' y1='8' x2='1000.0' y2='8' stroke-dasharray='2 3'/><rect class='n' x='35.0' y='9.0' width='479.0' height='122.0' rx='2' data-tip='run 1: 5 NOT RUN'/><text x='275.5' y='146.0' text-anchor='middle'>1</text><rect class='n' x='516.0' y='9.0' width='479.0' height='122.0' rx='2' data-tip='run 2: 5 NOT RUN'/><text x='756.5' y='146.0' text-anchor='middle'>2</text></svg>
+<h2 id='history'>Run history</h2>
+<p class='sub'>Every run in the database: local, CI, swarm, and Railway batch runs imported from the <code>metrics-data</code> branch (<code>make railway-import</code>).  Click a heading to sort.</p>
+<div class='controls'><input type='search' id='hq' placeholder='filter: sha, branch, note...'><label>trigger <select id='htrig'><option value=''>all</option><option>local</option></select></label><span id='hn'>2 run(s) shown</span></div>
+<div class='wrap'><table id='hist' class='sortable'><thead><tr><th class='sort'>Run</th><th class='sort'>UTC</th><th class='sort'>Trigger</th><th class='sort'>Commit</th><th class='sort'>Branch</th><th class='sort'>PASS</th><th class='sort'>FAIL</th><th class='sort'>Not run</th><th class='sort'>Coverage %</th><th class='sort'>Flow wall s</th><th class='sort'>Regr.</th><th class='sort'>Note</th></tr></thead><tbody>
+<tr data-trig='local'><td class='num' data-v='2'>2</td><td style='white-space:nowrap'>2026-12-04 01:42:36</td><td>local</td><td><code>9ce0537</code> (dirty)</td><td>swarm/2026-12-03-metrics-v2</td><td class='num' data-v='0'>0</td><td class='num' data-v='0'>0</td><td class='num' data-v='5'>5</td><td class='num' data-v='-1'>&mdash;</td><td class='num' data-v='-1'>&mdash;</td><td class='num' data-v='0'>0</td><td class='detail'>v2 baseline (kit v0.5.0): static source counts + out-of-gate yosys generic synth / verilator lint; no flows run (cloud session without the repo&#x27;s full toolchain)</td></tr>
+<tr data-trig='local'><td class='num' data-v='1'>1</td><td style='white-space:nowrap'>2026-12-03 23:31:18</td><td>local</td><td><code>f8475b2</code> (dirty)</td><td>swarm/2026-12-03-kit-metrics</td><td class='num' data-v='0'>0</td><td class='num' data-v='0'>0</td><td class='num' data-v='5'>5</td><td class='num' data-v='-1'>&mdash;</td><td class='num' data-v='-1'>&mdash;</td><td class='num' data-v='0'></td><td class='detail'>baseline: source counts only - no flows run (collected without EDA tools; run make metrics for a real run)</td></tr>
+</tbody></table></div></main><div id='tip'></div><script>
+(function(){
+  var tip=document.getElementById('tip');
+  document.addEventListener('mouseover',function(e){var t=e.target.closest('[data-tip]');
+    if(!t){tip.style.display='none';return;} tip.textContent=t.getAttribute('data-tip'); tip.style.display='block';});
+  document.addEventListener('mousemove',function(e){tip.style.left=(e.clientX+12)+'px'; tip.style.top=(e.clientY+12)+'px';});
+  var na=document.getElementById('na'); if(na){na.addEventListener('change',function(){
+    document.body.classList.toggle('hide-na',!na.checked);});}
+  var q=document.getElementById('hq'), tr=document.getElementById('htrig'), tb=document.querySelector('#hist tbody');
+  function filt(){var s=(q.value||'').toLowerCase(), g=tr.value, n=0;
+    tb.querySelectorAll('tr').forEach(function(r){var ok=(!s||r.textContent.toLowerCase().indexOf(s)>=0)&&(!g||r.dataset.trig===g);
+      r.style.display=ok?'':'none'; if(ok)n++;}); document.getElementById('hn').textContent=n+' run(s) shown';}
+  if(q){q.addEventListener('input',filt); tr.addEventListener('change',filt);}
+  document.querySelectorAll('table.sortable th.sort').forEach(function(th,i){th.addEventListener('click',function(){
+    var t=th.closest('table'), b=t.tBodies[0], rows=Array.prototype.slice.call(b.rows), idx=th.cellIndex,
+        dir=th.dataset.dir==='asc'?'desc':'asc'; th.dataset.dir=dir;
+    rows.sort(function(a,c){var x=a.cells[idx].dataset.v||a.cells[idx].textContent, y=c.cells[idx].dataset.v||c.cells[idx].textContent,
+      nx=parseFloat(x), ny=parseFloat(y), r=(!isNaN(nx)&&!isNaN(ny))?nx-ny:x.localeCompare(y); return dir==='asc'?r:-r;});
+    rows.forEach(function(r){b.appendChild(r);});});});
+})();
+</script></body></html>

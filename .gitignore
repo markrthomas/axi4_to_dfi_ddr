@@ -38,3 +38,4 @@ syn/pnr/*/runs/
 dist/
 /metrics/_capture/
 /.railway-import/
+/metrics/__pycache__/

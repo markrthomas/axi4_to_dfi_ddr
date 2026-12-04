@@ -144,11 +144,16 @@ try:
     d = json.load(open(path))
 except Exception:
     d = {}
-rows = []
+rows, models = [], {}
 for model, u in (d.get("modelUsage") or {}).items():
     tok = sum(u.get(k, 0) for k in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens"))
     rows.append({"agent": "all", "model": model, "tokens": tok, "status": "PASS" if rc == 0 else "FAIL"})
-json.dump({"rc": rc, "agents": rows, "total_cost_usd": d.get("total_cost_usd"),
+    models[model] = {"input": u.get("inputTokens", 0), "output": u.get("outputTokens", 0),
+                     "cache_read": u.get("cacheReadInputTokens", 0),
+                     "cache_creation": u.get("cacheCreationInputTokens", 0), "cost_usd": u.get("costUSD")}
+# `models` (per-model token kinds + cost), duration and turns feed metrics/collect.py's AI section (kit v0.5.0)
+json.dump({"rc": rc, "agents": rows, "models": models, "total_cost_usd": d.get("total_cost_usd"),
+           "duration_ms": d.get("duration_ms"), "num_turns": d.get("num_turns"),
            "result": (d.get("result") or "")[-4000:]}, sys.stdout, indent=2)
 PY
 [ "$PWD" != "$home" ] && mkdir -p "$home/docker" && cp -f docker/last-run-metrics.json "$home/docker/"
