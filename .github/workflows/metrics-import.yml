@@ -1,0 +1,69 @@
+# Railway metrics import.  [swarm-kit: shared file, do not fork per repo]
+# The Railway batch publishes each run (metrics.db + logs) to the `metrics-data` branch; nothing copies those runs
+# into the committed metrics/metrics.db + metrics/dashboard.html on the default branch.  This job does it daily:
+# `make railway-import` (dedupes by run key), then puts any new runs on branch `swarm/metrics-import` with a PR for
+# a human to merge.  It never pushes to the default branch.  While that PR is open, later imports stack on it.
+# Off unless .claude/swarm.env has METRICS=yes.  Metrics are not on the gate: this runs no DV flow.
+# Needs the repo setting "Allow GitHub Actions to create and approve pull requests" for the PR step; without it the
+# branch is still pushed and the job summary says so.
+name: metrics-import
+
+on:
+  schedule:
+    - cron: "23 11 * * *"     # daily, 04:23 Denver (MST)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: metrics-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: swarm/metrics-import
+      BASE: ${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: gate on METRICS=yes and a metrics-data branch
+        id: gate
+        run: |
+          set -eu
+          on=$(bash -c '. docker/profile.sh >/dev/null 2>&1; echo "${METRICS:-no}"')
+          if [ "$on" != yes ]; then echo "METRICS=$on in .claude/swarm.env - skipping" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if ! git ls-remote --exit-code --heads origin metrics-data >/dev/null; then
+            echo "no metrics-data branch yet (nothing published from Railway) - skipping" >> "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+      - name: import onto the open import PR's branch, else onto the default branch
+        if: steps.gate.outputs.run == 'true'
+        id: imp
+        run: |
+          set -eu
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then git checkout -B "$BRANCH" "origin/$BRANCH"; else git checkout -B "$BRANCH" "origin/$BASE"; fi
+          make --no-print-directory railway-import | tee import.log
+          if git diff --quiet -- metrics/metrics.db metrics/dashboard.html; then
+            echo "no new Railway runs" >> "$GITHUB_STEP_SUMMARY"; echo "new=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          n=$(grep -oE 'imported [0-9]+ run' import.log | grep -oE '[0-9]+' || echo "?")
+          git add metrics/metrics.db metrics/dashboard.html
+          git commit -q -m "metrics: import ${n} Railway run(s) from metrics-data (make railway-import)"
+          git push -q origin "HEAD:refs/heads/$BRANCH"
+          echo "new=true" >> "$GITHUB_OUTPUT"; echo "n=$n" >> "$GITHUB_OUTPUT"; echo "pr=$pr" >> "$GITHUB_OUTPUT"
+          echo "imported ${n} Railway run(s) onto \`$BRANCH\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: open the import PR
+        if: steps.imp.outputs.new == 'true' && steps.imp.outputs.pr == ''
+        run: |
+          set -eu
+          body="Daily \`make railway-import\`: new Railway runs from the \`metrics-data\` branch merged into \`metrics/metrics.db\`, and \`metrics/dashboard.html\` re-rendered. Runs are deduplicated by run key. Metrics only, so no gate, DV or RTL change. Opened by \`.github/workflows/metrics-import.yml\` (dv-swarm-kit); later imports stack on this branch until it is merged."
+          if ! gh pr create --base "$BASE" --head "$BRANCH" --title "metrics: import Railway runs" --body "$body"; then
+            echo "could not open the PR (enable *Settings → Actions → Allow GitHub Actions to create and approve pull requests*); branch \`$BRANCH\` is pushed - open it by hand" >> "$GITHUB_STEP_SUMMARY"
+          fi
