@@ -1,6 +1,6 @@
 # swarm.mk — shared swarm/infra targets, included by the root Makefile (`include swarm.mk`).
 # [swarm-kit: shared file, do not fork per repo; repo specifics come from .claude/swarm.env]
-# Defines: heavy board board-wait swarm swarm-rr swarm-dry swarm-profile swarm-kit-check batch
+# Defines: heavy board board-wait swarm swarm-rr swarm-dry swarm-profile swarm-kit-check batch help-kit
 # The repo's own Makefile must NOT define these names.
 
 SWARM_ENV := .claude/swarm.env
@@ -10,7 +10,7 @@ SWARM_ENV := .claude/swarm.env
 # match a bare `flock ...` command line, but does allow `make ...`.
 HEAVY_LOCK ?= /tmp/$(notdir $(CURDIR))-heavy.lock
 HEAVY_WAIT ?= 1800
-.PHONY: heavy board board-wait swarm swarm-rr swarm-dry swarm-profile swarm-kit-check batch
+.PHONY: heavy board board-wait swarm swarm-rr swarm-dry swarm-profile swarm-kit-check batch help-kit
 heavy:
 	@test -n "$(T)" || { echo "usage: make heavy T=<target>  (e.g. T=vlt)"; exit 2; }
 	flock -w $(HEAVY_WAIT) $(HEAVY_LOCK) $(MAKE) $(T)
@@ -51,3 +51,28 @@ swarm-kit-check:
 	    [ -f "$$f" ] || { echo "swarm-kit-check: METRICS_IMPL=kit but $$f missing (re-run sync.sh)"; rc=1; }; done; fi; \
 	  for f in Dockerfile .claude/agents/swarm-manager.md tools/swarm/board.py; do [ -f "$$f" ] || { echo "swarm-kit-check: $$f missing"; rc=1; }; done; \
 	  [ $$rc = 0 ] && echo "swarm-kit-check: OK"; exit $$rc'
+
+# help-kit: the kit's own lines for the repo's `make help` (sync.sh puts `@$(MAKE) --no-print-directory help-kit`
+# at the end of the repo's help recipe).  Lists only targets the kit provides; the metrics block appears only when
+# the Makefile includes metrics/metrics.mk (METRICS_IMPL=kit).  Values are read from .claude/swarm.env at run time.
+help-kit:
+	@bash -c '. docker/profile.sh >/dev/null 2>&1; \
+	  echo ""; \
+	  echo "  Shared DV swarm kit (markrthomas/dv-swarm-kit $$(cat .claude/swarm-kit.version 2>/dev/null || echo ?)):"; \
+	  echo "    make swarm               Swarm A: end-to-end re-verification of DV_ENVS ($${DV_ENVS:-?}) via Claude Code"; \
+	  echo "    make swarm-rr            Swarm B: random regression (RR_STATUS=$${RR_STATUS:-?}); MODEL=<m> picks the model"; \
+	  echo "    make swarm-dry           show what make swarm / make swarm-rr would run"; \
+	  echo "    make board | board-wait  swarm status board (worker branches) / wait for the workers"; \
+	  echo "    make batch               the Railway batch, locally: docker/entrypoint.sh ci (CI_TARGET=$${CI_TARGET:-?})"; \
+	  echo "    make heavy T=<target>    one heavy target at a time, machine-wide ($${HEAVY_TARGETS:-uvm vlt formal ci})"; \
+	  echo "    make swarm-profile       print .claude/swarm.env as the kit sees it"; \
+	  echo "    make swarm-kit-check     check kit drift + that the profile names real targets"'
+	@grep -qE '^-?include +metrics/metrics\.mk' $(firstword $(MAKEFILE_LIST)) || exit 0; \
+	 bash -c '. docker/profile.sh >/dev/null 2>&1; \
+	  echo ""; \
+	  echo "  DV metrics + dashboard (post-gate, never part of check/regress/ci; details: metrics/README.md):"; \
+	  echo "    make metrics             run + time METRICS_FLOWS ($${METRICS_FLOWS:-$${CI_TARGET:-ci}}), collect artifacts -> metrics/metrics.db"; \
+	  echo "                             (METRICS_FLOWS=a,b for a subset; METRICS_ARGS=--no-synth skips the yosys/lint pass)"; \
+	  echo "    make dashboard           render metrics/metrics.db -> metrics/dashboard.html (self-contained)"; \
+	  echo "    make railway-import      merge the Railway runs published on branch metrics-data, re-render the dashboard"; \
+	  echo "    make rr-metrics RUN=<d>  add a random-regression run ($${RR_DIR:-dv/random}/runs/<ts>) to the latest metrics run"'
