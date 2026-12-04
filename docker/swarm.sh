@@ -136,10 +136,13 @@ echo "swarm.sh: workspace trusted for this headless run: $PWD (the .claude/setti
 
 out=$(mktemp)
 rc=0
+start_sha=$(git rev-parse HEAD 2>/dev/null || true)
 "${cmd[@]}" > "$out" || rc=$?
-python3 - "$out" "$rc" > docker/last-run-metrics.json <<'PY'
+end_sha=$(git rev-parse HEAD 2>/dev/null || true)
+python3 - "$out" "$rc" "$start_sha" "$end_sha" "$SWARM_BRANCH" > docker/last-run-metrics.json <<'PY'
 import json, sys
 path, rc = sys.argv[1], int(sys.argv[2])
+start_sha, end_sha, branch = sys.argv[3], sys.argv[4], sys.argv[5]
 try:
     d = json.load(open(path))
 except Exception:
@@ -154,6 +157,8 @@ for model, u in (d.get("modelUsage") or {}).items():
 # `models` (per-model token kinds + cost), duration and turns feed metrics/collect.py's AI section (kit v0.5.0)
 json.dump({"rc": rc, "agents": rows, "models": models, "total_cost_usd": d.get("total_cost_usd"),
            "duration_ms": d.get("duration_ms"), "num_turns": d.get("num_turns"),
+           # the commits this run made (metrics: tokens / cost per changed line, generated vs fixed)
+           "start_sha": start_sha, "end_sha": end_sha, "branch": branch,
            "result": (d.get("result") or "")[-4000:]}, sys.stdout, indent=2)
 PY
 [ "$PWD" != "$home" ] && mkdir -p "$home/docker" && cp -f docker/last-run-metrics.json "$home/docker/"

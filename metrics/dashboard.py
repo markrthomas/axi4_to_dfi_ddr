@@ -37,7 +37,10 @@ DOMAINS = [
     ("compute", "CI / compute",
      "Measured from outside each flow (rusage of the make process tree); energy and cost are modeled from the "
      "measured core-seconds.", ["compute"]),
-    ("ai", "AI / swarm", "The last swarm run's CLI-reported usage, per model; energy is modeled from tokens.",
+    ("ai", "AI / swarm",
+     "Cost per line of code: the last swarm run's CLI-reported tokens and cost (exact, per model) over the lines that "
+     "run committed; plus every commit since the previous collection split AI vs human by its Co-Authored-By "
+     "trailer, generated (new code) vs fixed (fix-commit churn).  Energy is modeled from tokens.",
      ["ai", "swarm"]),
 ]
 CAT_TITLE = {"flow": "Flows (wall clock)", "test": "Tests", "scenario": "Shared scenario set: env vs golden model",
@@ -54,7 +57,9 @@ DEFAULT_KPIS = {
     "perf": [],
     "compute": [("compute", "wall_s"), ("compute", "core_s"), ("compute", "peak_rss_mb"),
                 ("compute", "cpu_energy_wh"), ("compute", "ci_cost_usd")],
-    "ai": [("ai", "tokens_total"), ("ai", "cost_usd"), ("ai", "energy_wh"), ("ai", "duration_s")],
+    "ai": [("ai", "tokens_per_line"), ("ai", "cost_per_line_usd"), ("ai", "run_lines_changed"),
+           ("ai", "ai_lines_generated"), ("ai", "ai_lines_fixed"), ("ai", "ai_share_pct"),
+           ("ai", "tokens_total"), ("ai", "cost_usd"), ("ai", "energy_wh"), ("ai", "duration_s")],
 }
 MAX_KPIS = 12
 CSS = """
@@ -267,6 +272,8 @@ def domain_html(con, rid, branch, dom, title, desc, cats, cfg, prev, runs, regke
                        f"{' &middot; regression' if worse else ''}</div>"
                        f"{sparkline(series(con, cat, '', name, runs), unit)}</div>")
         out.append("</div>")
+    if dom == "ai":
+        out.append(model_table(con, rid))
     sect = dict((s[0], s[1]) for s in cfg.get("sections", []))
     for cat in [c for c in cats if c in present]:
         rows = con.execute("SELECT scope, name, value, unit, status, kind, source, detail FROM metrics WHERE run_id=? "
@@ -285,6 +292,40 @@ def domain_html(con, rid, branch, dom, title, desc, cats, cfg, prev, runs, regke
                        f"<td class='num{' worse' if worse else ''}'>{esc(d)}</td><td>{stc}</td>"
                        f"<td><span class='badge k-{kind}'>{kind.replace('_', ' ')}</span></td>"
                        f"<td class='detail'>{src}{'<br>' if src and det else ''}{det}</td></tr>")
+        out.append("</tbody></table></div>")
+    return "\n".join(out)
+
+
+def model_table(con, rid):
+    """One row per model: what it cost and what it produced, for cost-usage comparisons."""
+    cols = ["tokens_input", "tokens_output", "tokens_cache_read", "tokens_total", "cost_usd", "tokens_per_line",
+            "cost_per_line_usd", "energy_wh"]
+    models = [m for (m,) in con.execute("SELECT DISTINCT scope FROM metrics WHERE run_id=? AND category='ai' AND "
+                                        "scope!='' AND scope NOT LIKE 'trailer:%' ORDER BY scope", (rid,))]
+    trailers = con.execute("SELECT scope, MAX(CASE WHEN name='ai_commits' THEN value END), "
+                           "MAX(CASE WHEN name='ai_lines_generated' THEN value END), "
+                           "MAX(CASE WHEN name='ai_lines_fixed' THEN value END) FROM metrics WHERE run_id=? AND "
+                           "category='ai' AND scope LIKE 'trailer:%' GROUP BY scope ORDER BY scope", (rid,)).fetchall()
+    if not models and not trailers:
+        return ""
+    out = ["<h3>AI usage by model</h3>"]
+    if models:
+        out.append("<div class='wrap'><table><thead><tr><th>Model (CLI)</th>" + "".join(
+            f"<th>{c.replace('_', ' ')}</th>" for c in cols) + "</tr></thead><tbody>")
+        for m in models:
+            vals = dict(con.execute("SELECT name, value FROM metrics WHERE run_id=? AND category='ai' AND scope=?",
+                                    (rid, m)).fetchall())
+            out.append(f"<tr><td><code>{esc(m)}</code></td>" + "".join(
+                f"<td class='num'>{fmt(vals.get(c))}</td>" for c in cols) + "</tr>")
+        out.append("</tbody></table></div>")
+    if trailers:
+        out.append("<p class='sub'>Commits since the previous collection, by the model named in their "
+                   "<code>Co-Authored-By</code> trailer (a repo convention, not proof of the model that ran).</p>"
+                   "<div class='wrap'><table><thead><tr><th>Trailer model</th><th>commits</th><th>lines generated</th>"
+                   "<th>lines fixed</th></tr></thead><tbody>")
+        for sc, n, g, fx in trailers:
+            out.append(f"<tr><td>{esc(sc.split(': ', 1)[-1])}</td><td class='num'>{fmt(n)}</td>"
+                       f"<td class='num'>{fmt(g)}</td><td class='num'>{fmt(fx)}</td></tr>")
         out.append("</tbody></table></div>")
     return "\n".join(out)
 

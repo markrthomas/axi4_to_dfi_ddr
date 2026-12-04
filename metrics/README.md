@@ -1,7 +1,8 @@
 # metrics — DV metrics database + dashboard (swarm-kit, v2)
 
 Shared across the RTL/DV repos by [`markrthomas/dv-swarm-kit`](https://github.com/markrthomas/dv-swarm-kit)
-(v2 since kit v0.5.0; modeled on axi-on-ucie-to-mem's and ucie2-pipe7-bridge's metrics stores).
+(v2 since kit v0.5.0, AI code-line economics + banner / step / tier rules since v0.6.0; every repo - including
+axi-on-ucie-to-mem and ucie2-pipe7-bridge, whose own stores it replaced - uses it).
 **Kit-owned** (overwritten by `sync.sh`): `collect.py`, `dashboard.py`, `schema.sql`, `metrics.mk`,
 `coefficients.default.json`, this README.
 **Repo-owned**: `metrics.json` (what this repo measures), optional `coefficients.json` (overrides any default
@@ -13,6 +14,7 @@ committed; `_capture/` is scratch, git-ignored).
 | `make metrics` | run + measure `METRICS_FLOWS` (profile; default `CI_TARGET`), parse the artifacts, run the out-of-gate yosys / verilator passes -> one run in `metrics.db`; exit 1 iff a row is FAIL |
 | `make metrics METRICS_FLOWS=regress,formal` | a subset |
 | `make metrics METRICS_ARGS=--no-synth` | skip the yosys synthesis + verilator lint passes |
+| `make metrics METRICS_ARGS="--make-arg VERILATOR=/opt/v/bin/verilator"` | pass a make variable to every flow |
 | `make metrics METRICS_ARGS=--once-per-sha` | do nothing if this commit + trigger is already collected (clean tree) - safe for push-triggered CI |
 | `make dashboard` | `metrics.db` -> `dashboard.html` (self-contained page: KPI cards + sparklines, regressions, history) |
 | `make rr-metrics RUN=<RR_DIR>/runs/<ts>` | random-regression rows onto the latest local run |
@@ -45,8 +47,16 @@ committed; `_capture/` is scratch, git-ignored).
 | | `resource` | yosys generic synthesis of `DUT_TOP`, no liberty: flattened cells, flops, memory bits, comb path levels (measured), gate equivalents + Fmax (estimated); per-module cells / flops |
 | CI / compute | `compute` | per flow and total: wall, core-seconds, peak RSS, CPU %; runner vCPU / RAM (cgroup-aware); CPU energy + CI cost (estimated) |
 | AI / swarm | `ai` | `docker/last-run-metrics.json` when newer than the previous collection: tokens per model (input / output / cache), CLI cost, duration, turns; energy (estimated); branch diff size vs the default branch |
+| | `ai` (code lines) | **swarm run** (`start_sha..end_sha` recorded by `docker/swarm.sh`): lines generated (non-fix commits), fixed (fix-commit churn), changed; **tokens per changed line** and **cost per changed line**, overall and per model (the model's share of the run's tokens / cost over all its lines); **every commit since the previous collection**: AI vs human changed lines, AI share %, AI lines by the model named in the `Co-Authored-By: Claude …` trailer |
 
-Turn one off with `"auto": {"lint": false}` (keys: `design formal junit lcov resource lint ai`).
+Turn one off with `"auto": {"lint": false}` (keys: `design formal junit lcov resource lint ai code_lines`).
+
+**AI code-line rules.** A commit is AI when it carries a `Co-Authored-By: Claude …` trailer (the trailer text is the
+model *as the repo convention wrote it* - not proof of the model that ran; exact models come from the swarm's CLI
+usage) or has a Claude / bot author. Fix commits: subject `fix:` / `revert:` or containing fix / bug / repair /
+regression / correct. Binary files and the metrics data files are not counted (`code_lines.exclude` adds globs).
+Tokens and cost per line are attributable only to a swarm run (its tokens are known exactly); commits made in
+interactive sessions count toward the AI-vs-human split but have no token figure.
 
 ## metrics.json (repo-owned)
 ```json
@@ -63,11 +73,23 @@ Turn one off with `"auto": {"lint": false}` (keys: `design formal junit lcov res
   "json":      [{"category": "coverage", "name": "functional", "file": "dv/cocotb/fcov.json", "key": "overall", "unit": "%", "pass_if": ">=90"}],
   "estimates": [{"category": "perf", "name": "raw_bw_bound", "value": 32, "unit": "Gb/s", "source": "pkg.sv", "detail": "64b x 500 MHz"}],
   "gaps":      [{"category": "perf", "name": "fmax_signoff", "detail": "no timing library / STA in this flow"}],
-  "sections":  [["test", "Directed tests"]]
+  "sections":  [["test", "Directed tests"]],
+  "flows":     {"lint": {"pass": "\\[lint\\] RTL OK", "fail": "ERROR", "not_run": "SKIP:", "requires": ["dv/build/x.trace"]}},
+  "banners":   [{"flow": "formal", "category": "formal", "name": "bmc_depth", "match": "all",
+                 "regex": "^\\[FORMAL\\] (?P<scope>\\S+): BMC depth (?P<value>\\d+) (?P<status>PASSED|FAILED)"}],
+  "steps":     [{"flow": "ci", "scope": "lint", "at": "start", "regex": "^\\[LINT\\]"}],
+  "code_lines": {"exclude": ["generated/*"]}
 }
 ```
 `tests`: PASS if the regex matches the log (named groups -> value + detail), FAIL if the log exists without a
-match, NOT_RUN if there is no log. `pass_if` (`>=80`, `==0`, ...) turns an extracted number into PASS/FAIL.
+match (or matches the optional `fail` regex), NOT_RUN if there is no log. `pass_if` (`>=80`, `==0`, ...) turns an
+extracted number into PASS/FAIL.
+`flows.<target>` (optional, per flow): without it a flow is PASS iff `make` exits 0. With it: `fail` regex -> FAIL,
+`pass` regex -> PASS, `not_run` regex or a tool-absent message -> NOT_RUN (absence is never a failure, a skip is
+never a pass), else non-zero exit -> FAIL, else NOT_RUN; `requires` globs that are missing -> not run at all.
+`banners`: numbers from a flow's output - named groups `value`, `scope`, `status`; `match` all | first | last.
+`steps`: per-step wall time inside one flow from banner timestamps (`at: start` opens a step, `at: end` closes it;
+estimated, since C tools block-buffer).
 
 `collect_local.py` (optional) for anything the declarative rows cannot express:
 ```python

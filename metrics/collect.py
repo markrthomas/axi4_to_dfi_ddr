@@ -265,7 +265,12 @@ def declared(r, cfg):
         if not os.path.exists(p):
             r.add(cat, t["name"], kind="not_attributable", status="NOT_RUN", source=log, detail="log not found (test not run)")
             continue
-        m = re.search(t["regex"], open(p, errors="replace").read(), re.M)
+        txt = open(p, errors="replace").read()
+        if t.get("fail") and re.search(t["fail"], txt, re.M):
+            r.add(cat, t["name"], None, None, "measured", "FAIL", log,
+                  "fail banner: " + re.search(t["fail"], txt, re.M).group(0)[:120])
+            continue
+        m = re.search(t["regex"], txt, re.M)
         if not m:
             r.add(cat, t["name"], None, None, "measured", "FAIL", log, "PASS line not found")
             continue
@@ -474,20 +479,100 @@ def runner_info():
 
 
 # --------------------------------------------------------------------------------------------------- flows
-def run_flows(r, flows, trig):
+ABSENT_MARKERS = ("command not found", "no such file or directory", "unable to locate", "is not installed",
+                  "no simulator", "modulenotfounderror", "importerror")
+STATUS_WORDS = {"pass": "PASS", "passed": "PASS", "ok": "PASS", "fail": "FAIL", "failed": "FAIL", "error": "FAIL",
+                "skip": "SKIP", "skipped": "SKIP"}
+
+
+def flow_status(fc, text, rc, timed_out):
+    """(status, why).  Without a metrics.json `flows` entry: exit code (0 = PASS).  With one (ucie2-style tiers):
+    fail regex -> FAIL; pass regex -> PASS; not_run regex or a tool-absent marker -> NOT_RUN (absence is never a
+    failure, and a skip is never a pass); else non-zero exit -> FAIL; else NOT_RUN (no positive banner)."""
+    if timed_out:
+        return "FAIL", f"TIMEOUT after {FLOW_TIMEOUT} s (killed)"
+    if not fc:
+        return ("PASS", None) if rc == 0 else ("FAIL", f"exit {rc}")
+    if fc.get("fail") and re.search(fc["fail"], text, re.M):
+        return "FAIL", "fail banner: " + re.search(fc["fail"], text, re.M).group(0)[:120]
+    if fc.get("pass") and re.search(fc["pass"], text, re.M):
+        return "PASS", None
+    if fc.get("not_run") and re.search(fc["not_run"], text, re.M):
+        return "NOT_RUN", "skip banner: " + re.search(fc["not_run"], text, re.M).group(0)[:120]
+    low = text.lower()
+    if fc.get("absent_is_not_run", True) and any(m in low for m in ABSENT_MARKERS):
+        return "NOT_RUN", "tool absent (" + next(m for m in ABSENT_MARKERS if m in low) + ")"
+    if rc != 0:
+        return "FAIL", f"exit {rc}"
+    return ("NOT_RUN", "exit 0 but no pass banner") if fc.get("pass") else ("PASS", None)
+
+
+def banners(r, cfg, flow, text, flow_status_, src):
+    """metrics.json `banners`: numbers mined from a flow's captured output.  Each entry: flow ('*' = any), regex
+    (named groups: value, scope, status; else group 1 = value), category, name, unit, kind, scope, only_if_pass,
+    pass_if, match (all = one row per match, e.g. per-job banners | first | last)."""
+    for b in cfg.get("banners", []):
+        if b.get("flow", "*") not in ("*", flow):
+            continue
+        if b.get("only_if_pass") and flow_status_ != "PASS":
+            continue
+        ms = list(re.finditer(b["regex"], text, re.M))
+        mode = b.get("match", "all")                    # all (one row per match) | first | last
+        ms = ms[:1] if mode == "first" else (ms[-1:] if mode == "last" else ms)
+        for m in ms:
+            gd = m.groupdict()
+            raw = gd.get("value") if "value" in gd else (m.group(1) if m.groups() else None)
+            v = _num(raw)
+            st = STATUS_WORDS.get((gd.get("status") or "").lower()) if gd.get("status") else _check(v, b.get("pass_if"))
+            sc = gd.get("scope") or b.get("scope", "")
+            r.add(b.get("category", "test"), b["name"], v, b.get("unit"), b.get("kind", "measured"), st, src,
+                  b.get("detail") or m.group(0).strip()[:160], scope=sc)
+
+
+def run_flows(r, flows, trig, cfg=None, make_args=()):
     """Run each root make target and measure it from the outside: wall clock, and the rusage of the make process
-    tree (os.wait4: user+sys core-seconds and peak RSS of the largest process).  Nothing is injected into the flow.
-    A flow past FLOW_TIMEOUT is killed (whole process group) and recorded FAIL."""
+    tree (os.wait4: user+sys core-seconds and peak RSS of the largest process).  Output is read through a pipe
+    (exactly like a file, the child sees a non-tty) and written to _capture/flow-<t>.log; lines matching a
+    metrics.json `steps` regex get a timestamp, giving per-step wall time (estimated: C tools block-buffer, so a
+    banner's time is when it was flushed).  A flow past FLOW_TIMEOUT is killed (whole process group) -> FAIL.
+    A flow whose metrics.json `flows.<t>.requires` paths are missing is not run -> NOT_RUN."""
+    import threading
+    cfg = cfg or {}
     os.makedirs(CAPTURE, exist_ok=True)
     tot_wall = tot_core = 0.0
     peak = 0.0
+    fcfg = cfg.get("flows", {})
     for f in flows:
+        fc = fcfg.get(f, {})
+        miss = [g for g in fc.get("requires", []) if not glob.glob(rel(g))]
+        if miss:
+            r.add("flow", f"make {f}", kind="not_attributable", status="NOT_RUN", source="metrics.json flows.requires",
+                  detail="not run: missing " + ", ".join(miss))
+            log(f"make {f}: NOT_RUN (missing {', '.join(miss)})")
+            continue
         log(f"make {f}: started (timeout {FLOW_TIMEOUT} s)")
         lp = os.path.join(CAPTURE, "flow-" + re.sub(r"[^A-Za-z0-9_.-]", "_", f) + ".log")
+        steps = [(s["scope"], re.compile(s["regex"]), s.get("at", "end")) for s in cfg.get("steps", [])
+                 if s.get("flow", f) == f]
+        marks = []
         t0 = time.monotonic()
         timed_out, ru, status = False, None, None
-        with open(lp, "w") as fh:
-            p = subprocess.Popen(["make", f], cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+        with open(lp, "wb") as fh:
+            p = subprocess.Popen(["make", f] + list(make_args), cwd=ROOT, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, start_new_session=True)
+
+            def pump():
+                for raw in iter(p.stdout.readline, b""):
+                    fh.write(raw)
+                    if steps:
+                        s = raw.decode(errors="replace")
+                        for sc, rx, at in steps:
+                            if rx.search(s):
+                                marks.append((time.monotonic() - t0, sc, at))
+                                break
+                p.stdout.close()
+            th = threading.Thread(target=pump, daemon=True)
+            th.start()
             while True:
                 pid, st, ru_ = os.wait4(p.pid, os.WNOHANG)
                 if pid:
@@ -502,15 +587,19 @@ def run_flows(r, flows, trig):
                     _, status, ru = os.wait4(p.pid, 0)
                     break
                 time.sleep(0.2)
+            th.join(timeout=30)
             p.returncode = os.waitstatus_to_exitcode(status)
         dt = time.monotonic() - t0
         rc = p.returncode
-        st = "PASS" if (rc == 0 and not timed_out) else "FAIL"
+        text = open(lp, errors="replace").read()
+        st, why = flow_status(fc, text, rc, timed_out)
         detail = None
         if st == "FAIL":
-            tail = open(lp, errors="replace").read()[-800:]
-            detail = (f"TIMEOUT after {FLOW_TIMEOUT} s (killed); " if timed_out else f"exit {rc}; ") + tail
-        r.add("flow", f"make {f}", round(dt, 2), "s", "measured", st, "wall clock around `make`", detail)
+            detail = f"{why}; " + text[-800:]
+        elif why:
+            detail = why
+        r.add("flow", f"make {f}", round(dt, 2), "s", "measured", st, "wall clock around `make`"
+              + (f" ({' '.join(make_args)})" if make_args else ""), detail)
         core = ru.ru_utime + ru.ru_stime
         rss = ru.ru_maxrss / 1024.0                    # Linux: KiB
         src = "os.wait4 rusage of the `make` process tree"
@@ -521,8 +610,24 @@ def run_flows(r, flows, trig):
         if dt > 0:
             r.add("compute", "cpu_util_pct", round(100 * core / dt, 1), "%", "measured", None, src,
                   "core-seconds / wall (100% = one core busy)", scope=f)
+        # per-step wall time inside the flow: an `at: end` banner closes its step (time since the previous banner),
+        # an `at: start` banner opens it (time until the next banner, or the end of the flow)
+        seen = set()
+        for i, (t, sc, at) in enumerate(marks):
+            if (sc, at) in seen and at == "start":
+                continue                                # a step announced twice: keep its first opening
+            seen.add((sc, at))
+            if at == "start":
+                nxt = next((m[0] for m in marks[i + 1:] if m[1] != sc), dt)
+                d = nxt - t
+            else:
+                d = t - (marks[i - 1][0] if i else 0.0)
+            r.add("compute", "wall_s", round(d, 2), "s", "estimated", None, f"step banners in {relpath(lp)}",
+                  "time between step banners; C tools block-buffer under a pipe, so a banner's time is its flush "
+                  "time", scope=f"{f}/{sc}")
         tot_wall, tot_core, peak = tot_wall + dt, tot_core + core, max(peak, rss)
         scan_flow_log(r, f, lp)
+        banners(r, cfg, f, text, st, relpath(lp))
         log(f"make {f}: {st}{' (TIMEOUT)' if timed_out else ''} in {dt:.1f} s, {core:.1f} core-s, peak {rss:.0f} MiB")
     return tot_wall, tot_core, peak
 
@@ -875,17 +980,18 @@ def model_class(model):
 
 
 def ai(r, coeff, since_ts):
+    """Rows from the last swarm run; returns its JSON (with _tokens) when fresh, else None."""
     p = rel("docker/last-run-metrics.json")
     if not os.path.exists(p):
         r.add("ai", "tokens_total", kind="not_attributable", status="NOT_RUN",
               detail="no swarm run recorded (docker/last-run-metrics.json absent)")
-        return
+        return None
     mt = datetime.datetime.fromtimestamp(os.path.getmtime(p), datetime.timezone.utc)
     mts = mt.strftime("%Y-%m-%dT%H:%M:%SZ")
     if since_ts and mts <= since_ts:
         r.add("ai", "tokens_total", kind="not_attributable", status="NOT_RUN", source="docker/last-run-metrics.json",
               detail=f"no swarm run since the previous collection (file written {mts}, previous run {since_ts})")
-        return
+        return None
     d = json.load(open(p))
     src = f"docker/last-run-metrics.json ({mts})"
     st = "PASS" if d.get("rc", 0) == 0 else "FAIL"
@@ -929,6 +1035,8 @@ def ai(r, coeff, since_ts):
     r.add("ai", "per_agent_tokens", kind="not_attributable", source=src,
           detail="the CLI's modelUsage is per model and aggregates subagents; a per-agent split needs a stream-json "
                  "capture of the run")
+    d["_tokens"] = total_tok
+    return d
 
 
 def branch_diff(r):
@@ -954,13 +1062,127 @@ def branch_diff(r):
     r.add("ai", "branch_lines_removed", float(rem), "lines", "measured", None, src)
 
 
+# --------------------------------------------------------------------------------------------------- code lines
+CODE_EXCLUDE = ["metrics/metrics.db", "metrics/dashboard.html", "metrics/_capture/*", "*.lock", "package-lock.json",
+                "*.min.js", "docker/last-run-metrics.json"]
+FIX_RX = re.compile(r"^(fix|bugfix|hotfix|revert)(\(.*?\))?!?:|\b(fix(es|ed)?|bug|repair|regression|broken|correct)\b",
+                    re.I)
+TRAILER_RX = re.compile(r"^Co-Authored-By:\s*(Claude[^<\n]*?)\s*<", re.I | re.M)
+
+
+def _commits(rng, cfg):
+    """[(sha, subject, ai_model or None, kind, added, removed)] for a git range; binary + excluded paths skipped.
+    AI = a `Co-Authored-By: Claude ...` trailer (model = the trailer text, as the repo convention wrote it) or a
+    Claude / bot author.  kind = fix (subject matches FIX_RX) | new."""
+    import fnmatch
+    excl = CODE_EXCLUDE + cfg.get("code_lines", {}).get("exclude", [])
+    out = sh(f"git log --no-merges --numstat --format='@@%H%x1f%an%x1f%s%x1f%(trailers:key=Co-Authored-By,valueonly,separator=%x1e)' {rng}",
+             timeout=120)
+    res, cur = [], None
+    for ln in out.splitlines():
+        if ln.startswith("@@"):
+            h, an, subj, tr = (ln[2:].split("\x1f") + ["", "", ""])[:4]
+            m = re.search(r"(Claude[^<\x1e]*?)\s*<", tr or "", re.I)
+            model = m.group(1).strip() if m else ("Claude (author)" if re.search(r"claude|\[bot\]", an, re.I) else None)
+            cur = [h[:7], subj, model, "fix" if FIX_RX.search(subj) else "new", 0, 0]
+            res.append(cur)
+        elif cur and "\t" in ln:
+            a, b, path = (ln.split("\t") + ["", "", ""])[:3]
+            if not (a.isdigit() and b.isdigit()) or any(fnmatch.fnmatch(path, x) for x in excl):
+                continue
+            cur[4] += int(a)
+            cur[5] += int(b)
+    return res
+
+
+def code_lines(r, cfg, prev_sha, swarm):
+    """AI code-line economics.
+    (1) The last swarm run, when docker/last-run-metrics.json is fresh and carries start_sha..end_sha (kit >= 0.6):
+        exact CLI tokens / cost over the lines that run committed -> tokens_per_line, cost_per_line_usd (overall and
+        per model: the model's share of the tokens over all of the run's lines - the CLI cannot split lines by model).
+    (2) Every commit since the previous collection (or all reachable history on the first run): lines by AI vs human,
+        AI lines by trailer model, generated (new code) vs fixed (churn of fix commits)."""
+    src_note = "git log --numstat (binary + metrics data files excluded)"
+    if swarm and swarm.get("start_sha") and swarm.get("end_sha"):
+        rng = f"{swarm['start_sha']}..{swarm['end_sha']}"
+        cs = _commits(rng, cfg)
+        gen = sum(c[4] for c in cs if c[3] == "new")
+        fix = sum(c[4] + c[5] for c in cs if c[3] == "fix")
+        changed = sum(c[4] + c[5] for c in cs)
+        src = f"{src_note}, swarm run {rng}"
+        r.add("ai", "run_commits", float(len(cs)), "commits", "measured", None, src)
+        r.add("ai", "run_lines_generated", float(gen), "lines", "measured", None, src, "lines added by non-fix commits")
+        r.add("ai", "run_lines_fixed", float(fix), "lines", "measured", None, src, "lines added + removed by fix commits")
+        r.add("ai", "run_lines_changed", float(changed), "lines", "measured", None, src, "added + removed, all commits")
+        tok, cost = swarm.get("_tokens"), swarm.get("total_cost_usd")
+        if changed and tok:
+            r.add("ai", "tokens_per_line", round(tok / changed, 1), "tokens/line", "measured", None, src,
+                  f"{tok:,} tokens / {changed:,} changed lines (both measured)")
+        else:
+            r.add("ai", "tokens_per_line", kind="not_attributable", source=src,
+                  detail="the swarm run committed no countable lines" if tok else "no token count for the run")
+        if changed and cost is not None:
+            r.add("ai", "cost_per_line_usd", round(cost / changed, 5), "USD/line", "measured", None, src,
+                  f"CLI total_cost_usd {cost} / {changed:,} lines")
+        if changed and fix:
+            r.add("ai", "cost_per_fixed_line_usd", round(cost / fix, 5) if cost is not None else None, "USD/line",
+                  "measured" if cost is not None else "not_attributable", None, src,
+                  "whole-run cost over fix-commit lines only (an upper bound per fixed line)")
+        for model, u in (swarm.get("models") or {}).items():
+            mt = sum(u.get(k, 0) for k in ("input", "output", "cache_read", "cache_creation"))
+            if changed:
+                r.add("ai", "tokens_per_line", round(mt / changed, 1), "tokens/line", "measured", None, src,
+                      "this model's tokens over all lines of the run (the CLI cannot split lines by model)", scope=model)
+                if u.get("cost_usd") is not None:
+                    r.add("ai", "cost_per_line_usd", round(u["cost_usd"] / changed, 5), "USD/line", "measured", None,
+                          src, "this model's cost over all lines of the run", scope=model)
+    shallow = sh("git rev-parse --is-shallow-repository") == "true"
+    if prev_sha and sh(f"git cat-file -e {prev_sha}^{{commit}} && echo ok") == "ok":
+        rng, what = f"{prev_sha}..HEAD", f"since the previous collection ({prev_sha})"
+    else:
+        rng, what = "HEAD", "all reachable history" + (" (SHALLOW clone: partial)" if shallow else "")
+    cs = _commits(rng, cfg)
+    src = f"{src_note}, {what}"
+    ai_ = [c for c in cs if c[2]]
+    hum = [c for c in cs if not c[2]]
+    ai_ch = sum(c[4] + c[5] for c in ai_)
+    hu_ch = sum(c[4] + c[5] for c in hum)
+    r.add("ai", "ai_commits", float(len(ai_)), "commits", "measured", None, src,
+          "commits with a Co-Authored-By: Claude trailer (or a Claude / bot author)")
+    r.add("ai", "ai_lines_generated", float(sum(c[4] for c in ai_ if c[3] == "new")), "lines", "measured", None, src,
+          "lines added by AI non-fix commits")
+    r.add("ai", "ai_lines_fixed", float(sum(c[4] + c[5] for c in ai_ if c[3] == "fix")), "lines", "measured", None, src,
+          "lines added + removed by AI fix commits")
+    r.add("ai", "human_lines_changed", float(hu_ch), "lines", "measured", None, src, f"{len(hum)} commit(s)")
+    if ai_ch + hu_ch:
+        r.add("ai", "ai_share_pct", round(100.0 * ai_ch / (ai_ch + hu_ch), 1), "%", "measured", None, src,
+              f"AI {ai_ch:,} of {ai_ch + hu_ch:,} changed lines")
+    by = {}
+    for c in ai_:
+        d = by.setdefault(c[2], [0, 0, 0])
+        d[0] += 1
+        d[1] += c[4] if c[3] == "new" else 0
+        d[2] += c[4] + c[5] if c[3] == "fix" else 0
+    for model, (n, g, fx) in sorted(by.items()):
+        det = "model as written in the commit trailer (a repo convention; not proof of the model that ran)"
+        r.add("ai", "ai_commits", float(n), "commits", "measured", None, src, det, scope=f"trailer: {model}")
+        r.add("ai", "ai_lines_generated", float(g), "lines", "measured", None, src, det, scope=f"trailer: {model}")
+        r.add("ai", "ai_lines_fixed", float(fx), "lines", "measured", None, src, det, scope=f"trailer: {model}")
+
+
 # --------------------------------------------------------------------------------------------------- regressions
-LOWER_BETTER_UNITS = {"s", "core-s", "MiB", "Wh", "USD", "warnings", "errors"}
+LOWER_BETTER_UNITS = {"s", "core-s", "MiB", "Wh", "USD", "USD/line", "tokens/line", "warnings", "errors"}
+# no better-or-worse direction: these describe the run, they are not a quality
+NO_DIRECTION = {"cpu_util_pct", "runner_vcpu", "runner_ram_mb", "ai_share_pct", "ai_commits", "run_commits",
+                "human_lines_changed", "run_lines_changed", "run_lines_generated", "ai_lines_generated",
+                "ai_lines_fixed", "run_lines_fixed", "turns", "duration_s"}
 
 
 def _direction(cat, name, unit, policy):
     """up = higher is better, down = lower is better, None = no opinion.  Time / memory / energy / cost units decide
     first (a flow named `make coverage` is a duration, not a coverage %), then the name regexes in coefficients."""
+    if name in NO_DIRECTION:
+        return None
     if cat == "flow" or unit in LOWER_BETTER_UNITS:
         return "down"
     for rx, d in policy.get("direction", []):
@@ -1101,6 +1323,8 @@ def main():
     ap.add_argument("--once-per-sha", action="store_true",
                     help="do nothing if this commit + trigger is already collected and the tree is clean")
     ap.add_argument("--trigger", default="", help="local | ci | railway | codespaces | swarm (default: detected)")
+    ap.add_argument("--make-arg", action="append", default=[], metavar="VAR=VAL",
+                    help="extra make argument for every flow (repeatable), e.g. VERILATOR=/opt/v/bin/verilator")
     ap.add_argument("--no-synth", action="store_true", help="skip the yosys generic synthesis + verilator lint")
     ap.add_argument("--quiet", action="store_true")
     ap.add_argument("--import-dir", default="", help="merge the runs of DIR/runs/*/metrics.db (host railway/<service>)")
@@ -1161,6 +1385,9 @@ def main():
         con.execute("DELETE FROM metrics WHERE run_id=?", (rid,))
         con.execute("DELETE FROM runs WHERE run_id=?", (rid,))
     prev_ts = (con.execute("SELECT MAX(ts_utc) FROM runs").fetchone() or [None])[0]
+    prev_sha = (con.execute("SELECT git_sha FROM runs WHERE git_sha IS NOT NULL AND git_sha != '' AND "
+                            "(host IS NULL OR host NOT LIKE 'railway/%') ORDER BY run_id DESC LIMIT 1").fetchone()
+                or [None])[0]
     desc, vcpu, ram, _ = runner_info()
     cur = con.execute("INSERT INTO runs (ts_utc, git_sha, git_branch, git_dirty, host, tools, note, run_key, trig, "
                       "runner, runner_vcpu, runner_ram_mb, collector_ver) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1168,7 +1395,7 @@ def main():
                        desc, vcpu, ram, COLLECTOR_VERSION))
     r = Run(con, cur.lastrowid)
     flows = [f for f in re.split(r"[,\s]+", a.run) if f]
-    totals = run_flows(r, flows, trig) if flows else (0.0, 0.0, 0.0)
+    totals = run_flows(r, flows, trig, cfg, a.make_arg) if flows else (0.0, 0.0, 0.0)
     compute_totals(r, flows, totals, trig, coeff)
     if auto_on(cfg, "design"):
         design(r, cfg, prof)
@@ -1189,8 +1416,10 @@ def main():
     if local and hasattr(local, "power"):
         local.power(r, ctx)
     if auto_on(cfg, "swarm") and auto_on(cfg, "ai"):
-        ai(r, coeff, prev_ts)
+        swarm_run = ai(r, coeff, prev_ts)
         branch_diff(r)
+        if auto_on(cfg, "code_lines"):
+            code_lines(r, cfg, prev_sha, swarm_run)
     con.commit()
     regs = regressions(con, r.run_id, coeff)
     con.execute("UPDATE runs SET regressions=? WHERE run_id=?", (len(regs), r.run_id))

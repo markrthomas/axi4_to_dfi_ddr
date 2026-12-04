@@ -151,7 +151,8 @@ svg.trend text { fill:var(--text-secondary); font-size:10px; } svg.trend .ax { s
 <tr class=''><td>&mdash;</td><td><code>runner_ram_mb</code></td><td class='num'>8,023 MiB</td><td class='num'></td><td></td><td><span class='badge k-measured'>measured</span></td><td class='detail'>runner<br>os.cpu_count() + /proc/meminfo</td></tr>
 <tr class='na'><td>&mdash;</td><td><code>wall_s</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no flows run by this collection (collect.py without --run): nothing was timed</td></tr>
 </tbody></table></div>
-<h2 id='ai'>AI / swarm</h2><p class='sub'>The last swarm run's CLI-reported usage, per model; energy is modeled from tokens.</p>
+<h2 id='ai'>AI / swarm</h2><p class='sub'>Cost per line of code: the last swarm run's CLI-reported tokens and cost (exact, per model) over the lines that run committed; plus every commit since the previous collection split AI vs human by its Co-Authored-By trailer, generated (new code) vs fixed (fix-commit churn).  Energy is modeled from tokens.</p>
+
 <h3>AI usage</h3>
 <div class='wrap'><table><thead><tr><th>Scope</th><th>Metric</th><th>Value</th><th>vs prev</th><th>Status</th><th>Kind</th><th>Source / why not attributable</th></tr></thead><tbody>
 <tr class='na'><td>&mdash;</td><td><code>tokens_total</code></td><td class='num'>&mdash;</td><td class='num'></td><td><span class='st s-NOT_RUN'>NOT RUN</span></td><td><span class='badge k-not_attributable'>not attributable</span></td><td class='detail'>no swarm run recorded (docker/last-run-metrics.json absent)</td></tr>
