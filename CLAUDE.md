@@ -54,7 +54,8 @@ Return findings as verdict + evidence (file:line / command + 3-10 line excerpt) 
 
 **DV metrics + dashboard** (`metrics/`, kit-owned code; this repo's `metrics/metrics.json` says what it measures):
 `make metrics` (runs + measures `METRICS_FLOWS`, parses real artifacts, runs an out-of-gate yosys generic synth +
-verilator lint into `metrics/metrics.db`: verification / design / compute / AI domains, advisory regression flags),
+verilator lint into `metrics/metrics.db`: verification / design / compute / AI domains incl. tokens and cost per
+changed line, advisory regression flags),
 `make dashboard` (`metrics/dashboard.html`), `make rr-metrics RUN=..`, `make railway-import`. Every value is measured / estimated /
 not_attributable; a missing artifact is NOT_RUN, never filled in. Metrics are **not on the gate**: never add them to
 `regress`/`check`/`ci`, never make a DV env do extra work for a number. `METRICS_IMPL=repo` = the repo keeps its own
