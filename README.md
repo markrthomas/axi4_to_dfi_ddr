@@ -1,5 +1,14 @@
 # axi4_to_dfi_ddr
 
+<!-- hardware-use-disclaimer -->
+> **Disclaimer: not for use in real hardware as is.** This repository is a design-verification
+> and research project. Its RTL, testbenches and models are based on Arm AMBA AXI4, the DFI (DDR PHY Interface) specification and JEDEC DDR. It must not be used
+> in a real hardware project (silicon, FPGA or any shipping product) unless that project meets the
+> requirements of those standards: obtaining the specifications under their terms, and any
+> membership, licensing, compliance or conformance testing and certification the standards
+> bodies require. Passing the tests here does not establish compliance with any standard. The
+> material is provided as is, without warranty of any kind.
+
 Verilog RTL that connects an **AMBA AXI4** slave interface to **JEDEC DFI**-style signals aimed at a DDR PHY / memory-controller path. The design uses **two clock domains** (AXI vs DFI) with gray-code **async FIFOs** and synchronizers for CDC.
 
 This repository is a practical starting point for simulation and integration. The RTL includes an **optional** open-page scheduler with **parameterized PRE/ACT/CAS** and an **optional refresh** (`MC_REFRESH_INTERVAL`, default off) that precharges open banks then issues a real **auto-refresh (REF)** command with a **`MC_T_RFC`** hold; full JEDEC scheduling (bank-group timing, `tRC`/`tRRD`/`tFAW`, …) and **multi-phase DFI** are still left to a larger stack or your PHY integration.
